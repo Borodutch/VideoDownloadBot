@@ -16,6 +16,17 @@ FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f1456
 RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade zlib1g libzstd1 && rm -rf /var/lib/apt/lists/*
 COPY --from=wireproxy /wireproxy /usr/local/bin/wireproxy
 CMD ["wireproxy", "-s", "-c", "/wireproxy.conf"]
+# Healthy while Cloudflare's trace, fetched through the proxy from an IPv6 literal (so wireproxy can't pick IPv4), says
+# WARP carried it (warp=on, or warp=plus with a WARP+ key): the bot sends YouTube to WARP over IPv6 alone (#1132), and
+# a dead tunnel or IPv6 path otherwise shows only as hanging YouTube jobs and the keepalive's DM blaming the cookies.
+# Docker waits 5 s before each check (counted from the container's start, then from the end of the last check) while
+# the container is in its first 30 s and no check has passed yet, and 30 s otherwise. Until a check passes, it doesn't
+# count failures of checks started in those 30 s. Three counted failures in a row make the container unhealthy. A dead
+# tunnel's check hangs until its fetch gives up after 10 s, so its checks start about 5, 20, 60, 100 and 140 s in: the
+# first two don't count, and the fifth turns the container unhealthy when it fails about 150 s in, within the 180 s
+# Tugport gives a deploy to get healthy. Tugport rolls back a deploy that doesn't, but neither restarts nor alerts on a
+# replica that turns unhealthy later (#1139; Tugport follow-up #1146).
+HEALTHCHECK --start-period=30s CMD ["bun", "-e", "const r = await fetch('https://[2606:4700:4700::1111]/cdn-cgi/trace', { proxy: 'http://127.0.0.1:25345', signal: AbortSignal.timeout(10000) }); const t = await r.text(); console.log(t); process.exit(/^warp=(on|plus)$/m.test(t) ? 0 : 1)"]
 
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates zlib1g libzstd1 && rm -rf /var/lib/apt/lists/*
