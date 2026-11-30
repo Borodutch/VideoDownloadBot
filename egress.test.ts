@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { createSocket } from 'node:dgram'
+import { lookup } from 'node:dns/promises'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
@@ -653,5 +654,33 @@ test('proxy: via hosts go through the upstream proxy, to the checked address onl
   } finally {
     ok.close()
     no.close()
+  }
+})
+
+// localhost has both ::1 and 127.0.0.1, unless IPv6 is off (in a container)
+const dualLocalhost = new Set((await lookup('localhost', { all: true })).map((a) => a.family)).size === 2
+test.skipIf(!dualLocalhost)("proxy: a via host's IPv6 address goes to the upstream proxy, a direct host's IPv4 one (#1132)", async () => {
+  // an upstream proxy that notes the address it's asked for and refuses it
+  const asked: string[] = []
+  const upstream = createServer((s) =>
+    s
+      .once('data', (d) => {
+        asked.push(d.toString().split(' ')[1]!)
+        s.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+      })
+      .on('error', () => {}),
+  )
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
+  // a site on 127.0.0.1 only, which the direct host is reached at
+  const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('v4') })
+  servers.push(site)
+  try {
+    const via = `127.0.0.1:${(upstream.address() as AddressInfo).port}`
+    const req = `CONNECT localhost:${site.port} HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`
+    expect(await raw(await egressProxy(() => true, undefined, () => via), req)).toStartWith('HTTP/1.1 502')
+    expect(asked).toEqual([`[::1]:${site.port}`])
+    expect(await raw(await open, req)).toEndWith('v4')
+  } finally {
+    upstream.close()
   }
 })

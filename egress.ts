@@ -68,13 +68,15 @@ export function isPublicIp(ip: string, deny = denied): boolean {
   )
 }
 
-async function resolve(host: string, allow: (ip: string) => boolean) {
+// The address to reach host at: its IPv4 one, or with v6 its IPv6 one, else
+// whichever it has
+async function resolve(host: string, allow: (ip: string) => boolean, v6 = false) {
   const ips = isIP(host)
     ? [host]
     : (await lookup(host, { all: true })).map((a) => a.address)
   // one internal answer is enough to refuse: no picking between records
   if (!ips.length || !ips.every(allow)) return
-  return ips.find((ip) => isIP(ip) === 4) ?? ips[0]
+  return ips.find((ip) => isIP(ip) === (v6 ? 6 : 4)) ?? ips[0]
 }
 
 const reply = (s: Socket, status: string) =>
@@ -141,7 +143,10 @@ export function readHead(s: Socket, buf: Buffer = Buffer.alloc(0)) {
 
 // via(host) names an HTTP proxy (host:port) to reach that host through, the
 // WARP tunnel for YouTube (#415); the address is still checked here first and
-// the tunnel is asked for that very address, never the name
+// the tunnel is asked for that very address, never the name. It's the host's
+// IPv6 address where it has one: YouTube can't place WARP's IPv4 one in a
+// country, so through it every video that only some countries get failed,
+// "This video is not available" (#1132)
 export type Via = (host: string) => string | undefined
 
 async function serve(client: Socket, allow: (ip: string) => boolean, idle: number, via: Via) {
@@ -201,9 +206,10 @@ async function serve(client: Socket, allow: (ip: string) => boolean, idle: numbe
     return reply(client, '400 Bad Request')
   }
   host = host.replace(/^\[(.*)\]$/, '$1')
+  const hop2 = via(host)
   let ip: string | undefined
   try {
-    ip = await resolve(host, allow)
+    ip = await resolve(host, allow, !!hop2)
   } catch {
     return reply(client, '502 Bad Gateway')
   }
@@ -213,7 +219,8 @@ async function serve(client: Socket, allow: (ip: string) => boolean, idle: numbe
   }
   // gone while resolving
   if (client.destroyed) return
-  const hop2 = via(host)
+  // a resolver that drops IPv6 answers would bring #1132 back without a trace
+  if (hop2 && isIP(ip) !== 6) console.error('egress via without IPv6', host)
   const upstream = connect(hop2 ? connectTarget(hop2) : { host: ip, port })
   let open = false
   // close the client too: a destroyed upstream doesn't end the piped client
