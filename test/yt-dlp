@@ -3,7 +3,8 @@
 // under the generic extractor and a YouTube one under youtube too, -J finds
 // no video on a page off YouTube (an article) and describes a YouTube link
 // (one with "long" in it is a 50-minute video, one with "slow" takes 3 s to
-// describe, one with "fail" is unavailable, one with "crash" dies on its own
+// describe, one with "fail" is unavailable, one with "formatless" has no
+// format the -f takes (below), one with "crash" dies on its own
 // (no extractor's tag on its error), one with "tweet" is a tweet without a video,
 // one with "news" is a news article without media, which BBC's or CNN's
 // extractor tells as a playlist with no entries,
@@ -186,6 +187,48 @@ if (args.includes('-J') && url.includes('news')) {
 const pages = process.env.PAGES
 const log = pages ? join(pages, id) : undefined
 if (log && args.includes('--cookies')) appendFileSync(log, `cookies ${args[args.indexOf('--cookies') + 1]}\n`)
+// One with "formatless" in it is a YouTube video whose -J finds no format the
+// -f takes (#1136) the first time, or every time with "always" in it too, and
+// says so as yt-dlp does, as another site's extractor with "xhamster" in it;
+// with "unavailable" in it, it's an unavailable video instead, every time. A
+// channel's ("channel") lists its links all the same, and it's its first
+// video. Its every -J but that list's notes "J", or "J -v" when verbose, in
+// $PAGES/<id> (without $PAGES, every one fails). Verbose, it prints debug
+// lines first, a warning among them as yt-dlp prints one with --no-warnings,
+// and an "always" one a warning over 8000 characters long before that; one
+// that fails then prints a traceback after its error, ending in the error's
+// ExtractorError, as yt-dlp 2026.11.24 does.
+if (args.includes('-J') && url.includes('formatless') && !(url.includes('channel') && args.includes('--flat-playlist'))) {
+  const verbose = args.includes('-v')
+  const always = url.includes('always')
+  const unavailable = url.includes('unavailable')
+  const tried = log && existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('J')).length : 0
+  if (log) appendFileSync(log, verbose ? 'J -v\n' : 'J\n')
+  if (verbose)
+    console.error(
+      [
+        `[debug] Command-line config: ${JSON.stringify(args)}`,
+        ...(always ? [`[debug] WARNING: [youtube] [jsc:bun] Error solving challenge requests: ${'x'.repeat(8000)}`] : []),
+        '[debug] WARNING: [youtube] [jsc:bun] bun version 1.4.5 is not supported! 1.3.14 is the last supported bun version. DO NOT open a bug report even if you encounter any errors!',
+      ].join('\n'),
+    )
+  if (!log || always || unavailable || !tried) {
+    const why = unavailable
+      ? `[youtube] ${id}: Video unavailable`
+      : `[${url.includes('xhamster') ? 'XHamster' : 'youtube'}] ${id}: Requested format is not available. Use --list-formats for a list of available formats`
+    console.error(`ERROR: ${why}`)
+    if (verbose)
+      console.error(
+        [
+          'Traceback (most recent call last):',
+          '  File "yt_dlp/YoutubeDL.py", line 3092, in process_video_result',
+          '    raise ExtractorError(',
+          `yt_dlp.utils.ExtractorError: ${why}`,
+        ].join('\n'),
+      )
+    process.exit(1)
+  }
+}
 // how many times the page has been read before
 const reads = log && existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l === 'read').length : 0
 const before = reads > 0

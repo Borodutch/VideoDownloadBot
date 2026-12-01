@@ -3243,6 +3243,82 @@ e2e(
 )
 
 e2e(
+  "bot: a YouTube page whose -J finds no format the -f takes (a channel's first video's too) is read once more, verbose, and that run's stderr is logged; its video goes out if that run finds one, else the link fails with the first run's error. Another error, or another site's, is read once",
+  async () => {
+    // fmt1 has a format the second time, fmt2 never does, fmt3's error is
+    // another site's extractor's, fmt4's channel lists its links and its
+    // first video has a format the second time, and fmt5 is unavailable
+    // (test/yt-dlp)
+    const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
+    const bot = start({ PAGES: pages })
+    const ids = ['fmt1', 'fmt2', 'fmt3', 'fmt4', 'fmt5']
+    const links = [
+      'fmt1&formatless',
+      'fmt2&formatless&always',
+      'fmt3&formatless&always&xhamster',
+      'fmt4&channel&n=2&formatless',
+      'fmt5&formatless&unavailable',
+    ].map(postLink)
+    let jobs: string[] = []
+    let reads: string[] = []
+    try {
+      links.forEach((url, n) => bot.link(n + 1, url))
+      await bot.until(() => [1, 2, 3, 4, 5].every((chat) => done(bot, chat)))
+      reads = ids.map((id) => readFileSync(join(pages, id), 'utf8'))
+    } finally {
+      jobs = await bot.stop()
+      rmSync(pages, { recursive: true, force: true })
+    }
+    // the -J runs, each noted as it began, then the page read (a channel's
+    // list of links read first)
+    expect(reads).toEqual(['J\nJ -v\nread\n', 'J\nJ -v\n', 'J\n', 'read\nJ\nJ -v\nread\n', 'J\n'])
+    expect(bot.videos().map((c) => [c.chat, c.upload]).sort()).toEqual([
+      [1, true],
+      [4, true],
+    ])
+    expect(bot.videos().find((c) => c.chat === 4)!.caption).toStartWith(`<a href="${postLink('fmt4-1')}">Video</a>`)
+    for (const chat of [2, 3, 5]) expect(bot.statuses(chat).at(-1)).toBe(t('en', 'failed'))
+    const error = (id: string, ie = 'youtube') =>
+      `ERROR: [${ie}] ${id}: Requested format is not available. Use --list-formats for a list of available formats`
+    expect(bot.stderr().filter((l) => l.startsWith('failed ')).sort()).toEqual([
+      `failed ${links[1]} ${error('fmt2')}`,
+      `failed ${links[2]} ${error('fmt3', 'XHamster')}`,
+      `failed ${links[4]} ERROR: [youtube] fmt5: Video unavailable`,
+    ])
+    // one line per second run, its stderr as a JSON string: fmt1's and
+    // fmt4's whole, fmt2's last 8000 characters, its long warning's end, the
+    // other one and its error with the traceback after it
+    const lines = bot.stderr().filter((l) => l.startsWith('formatless '))
+    expect(lines).toHaveLength(3)
+    const logged = new Map(
+      lines.map((l) => {
+        const [, url, how, ...rest] = l.split(' ')
+        return [url, [how, JSON.parse(rest.join(' '))]] as const
+      }),
+    )
+    expect([...logged.keys()].sort()).toEqual([links[0], links[1], links[3]])
+    const bun =
+      '[debug] WARNING: [youtube] [jsc:bun] bun version 1.4.5 is not supported! 1.3.14 is the last supported bun version. DO NOT open a bug report even if you encounter any errors!'
+    for (const url of [links[0]!, links[3]!]) {
+      const [ok, whole] = logged.get(url)!
+      expect(ok).toBe('ok')
+      expect(whole).toStartWith('[debug] Command-line config: ')
+      expect(whole).toEndWith(`\n${bun}`)
+    }
+    const [failed, end] = logged.get(links[1]!)!
+    expect(failed).toBe('failed')
+    expect(end).toHaveLength(8000)
+    expect(end).toStartWith('x')
+    expect(end).toMatch(
+      /^x+\n\[debug\] WARNING: \[youtube\] \[jsc:bun\] bun version 1\.4\.5 is not supported! .*\nERROR: \[youtube\] fmt2: Requested format is not available\. .*\nTraceback \(most recent call last\):\n/,
+    )
+    expect(end).toEndWith(`\nyt_dlp.utils.ExtractorError: ${error('fmt2').slice('ERROR: '.length)}`)
+    expect(jobs.map((l) => l.split(' ')[1]).sort()).toEqual(['fail:failed', 'fail:failed', 'fail:failed', 'ok', 'ok'])
+  },
+  30_000,
+)
+
+e2e(
   "bot: in a chat it isn't in, a post's reply gets its first video, the album going through the storage chat, where it's deleted; once it's cached, that video alone goes through, by the post's link or another one",
   async () => {
     const bot = start({ STORAGE_CHAT: '9' })

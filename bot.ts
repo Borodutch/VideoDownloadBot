@@ -564,6 +564,40 @@ async function ytdlp(args: string[], timeout = 30 * 60_000, signal?: AbortSignal
   }
 }
 
+// YouTube's -J now and then finds no format the -f takes for a video that
+// downloads fine minutes or days later (#1136: 54 jobs in 14 days, in every
+// category; one video's link failed for 25 minutes on end while others went
+// out). What yt-dlp skipped, and why (a JS challenge it couldn't solve, a GVS
+// PO token it lacks, a client YouTube serves SABR alone, DRM), it says in
+// warnings that --no-warnings hides, or in debug lines. Another site's is its
+// formats all failing PROTOCOLS, which no second run changes.
+const FORMATLESS = /^ERROR: \[youtube\] .*: Requested format is not available/
+
+// yt-dlp -J of url, by until. After FORMATLESS it runs once more, with -v
+// (debug lines, warnings among them), and that run's stderr is logged as
+// "formatless <url> ok|failed <its last 8000 characters as a JSON string>":
+// Docker splits a line over 16 KB. Should that run fail too, the first one's
+// error stands: a verbose run's stderr ends in a traceback, not in the error
+// job() judges.
+async function dump(args: string[], url: string, until: number) {
+  const run = (more: string[]) => ytdlp([...args, ...more, '-J', url], until - Date.now())
+  try {
+    return await run([])
+  } catch (e) {
+    if (!(e instanceof Exited && FORMATLESS.test(e.message))) throw e
+    const log = (how: string, err: string) =>
+      console.error('formatless', url, how, JSON.stringify(err.trim().slice(-8000)))
+    try {
+      const r = await run(['-v'])
+      log('ok', r.err)
+      return r
+    } catch (again) {
+      log('failed', again instanceof Exited ? again.err : String((again as Error).message))
+      throw e
+    }
+  }
+}
+
 // The page at url read, in timeout ms: -J with ITEMS, which a post's
 // pictures fail but whose videos it still prints (posted()), or for a
 // playlist of links -J as before, its first one read. json = what the -J
@@ -574,7 +608,7 @@ async function ytdlp(args: string[], timeout = 30 * 60_000, signal?: AbortSignal
 async function read(args: string[], url: string, timeout: number) {
   const until = Date.now() + timeout
   let partial = false
-  const json = await ytdlp([...args, ...ITEMS, '-J', url], timeout).then(
+  const json = await dump([...args, ...ITEMS], url, until).then(
     (r) => r.out,
     (e) => {
       if (!(e instanceof Exited && posted(e.out))) throw e
@@ -590,7 +624,7 @@ async function read(args: string[], url: string, timeout: number) {
   )
   const all = picks(JSON.parse(json))
   if (all) return { json, picks: all, partial }
-  const first = (await ytdlp([...args, '-J', url], until - Date.now())).out
+  const first = (await dump(args, url, until)).out
   return { json: first, picks: [picked(JSON.parse(first))], partial: false }
 }
 
