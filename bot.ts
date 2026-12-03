@@ -598,10 +598,11 @@ const FORMATLESS = /^ERROR: \[youtube\] .*: Requested format is not available/
 // Should that run fail too, the first one's error stands: a verbose run's
 // stderr ends in a traceback, not in the error job() judges. That
 // --extractor-args replaces an earlier youtube: one whole, so YTDLP has none.
+// mweb = what it printed came from that run, which job() doesn't cache.
 async function dump(args: string[], url: string, until: number) {
   const run = (more: string[]) => ytdlp([...args, ...more, '-J', url], until - Date.now())
   try {
-    return await run([])
+    return { ...(await run([])), mweb: false }
   } catch (e) {
     if (!(e instanceof Exited && FORMATLESS.test(e.message))) throw e
     const log = (how: string, err: string) =>
@@ -609,7 +610,7 @@ async function dump(args: string[], url: string, until: number) {
     try {
       const r = await run(['--extractor-args', 'youtube:player_client=mweb', '-v'])
       log('ok', r.err)
-      return r
+      return { ...r, mweb: true }
     } catch (again) {
       log('failed', again instanceof Exited ? again.err : String((again as Error).message))
       throw e
@@ -624,11 +625,18 @@ async function dump(args: string[], url: string, until: number) {
 // of a post failed for another reason than being a picture (yt-dlp found no
 // video in it): the post read again may have it, so its link isn't cached.
 // A playlist's first one, read alone, is whole whatever its other items did.
+// mweb = the picks came from dump()'s mweb run: a YouTube video's, never a
+// post's (ITEMS lists a post's YouTube videos as links, and picks() refuses
+// a YouTube playlist).
 async function read(args: string[], url: string, timeout: number) {
   const until = Date.now() + timeout
   let partial = false
+  let mweb = false
   const json = await dump([...args, ...ITEMS], url, until).then(
-    (r) => r.out,
+    (r) => {
+      mweb = r.mweb
+      return r.out
+    },
     (e) => {
       if (!(e instanceof Exited && posted(e.out))) throw e
       // a multi_video sends its first part alone, whatever its others are,
@@ -642,9 +650,9 @@ async function read(args: string[], url: string, timeout: number) {
     },
   )
   const all = picks(JSON.parse(json))
-  if (all) return { json, picks: all, partial }
-  const first = (await dump(args, url, until)).out
-  return { json: first, picks: [picked(JSON.parse(first))], partial: false }
+  if (all) return { json, picks: all, partial, mweb }
+  const first = await dump(args, url, until)
+  return { json: first.out, picks: [picked(JSON.parse(first.out))], partial: false, mweb: first.mweb }
 }
 
 type Size = { width: number; height: number }
@@ -1787,12 +1795,15 @@ function main() {
       // has that copy: the page may lead to another one now, at the first
       // read or when read again (a multi-video post whose first one has
       // changed), and the old copy stays, as it does when the key can't be
-      // read.
+      // read. Nor may it be the mweb read's (dump()), mostly 360p: the old
+      // copy stays then too, as when nothing could read the page (#1304), and
+      // again() checks a page read again the same way.
       const vet = async (pick: any) => {
         const stream = unready(pick)
         if (stream) throw new Fail(stream, `${stream} stream`)
         if (dest.stale && get(cacheKey(pick))?.file_id !== dest.stale.file_id)
           throw new Fail(null, 'another video')
+        if (dest.stale && page.mweb) throw new Fail(null, 'an mweb copy')
         const hit = await fromCache(cacheKey(pick))
         if (hit) return hit
         if (weight(pick) > LIMIT) throw new Fail('tooBig')
@@ -1862,7 +1873,10 @@ function main() {
       // its own key, never the first one's.
       const again = async (left: number) => {
         const reading = Date.now()
-        const page = await read(args, url, left)
+        // the page the download goes on from, which the cache write goes by
+        // too (mweb); a refresh stops at the mweb read's, as in vet()
+        page = await read(args, url, left)
+        if (dest.stale && page.mweb) throw new Fail(null, 'an mweb copy')
         // the same video, should the page be a post now
         const pick = page.picks.find((p) => cacheKey(p) === id) ?? page.picks[0]
         const same = samePick(v, pick)
@@ -1940,9 +1954,14 @@ function main() {
       log.up = elapsed(sending)
       const file = { ...f, kind, file_id }
       settle(file_id)
-      put(id, file)
-      put(url, file)
-      if (!partial) remember(url, [id], file)
+      // The mweb read's copy (dump()), mostly 360p, isn't cached: once YouTube
+      // serves the video whole again, the next request for it, by any link,
+      // gets it whole (#1304).
+      if (!page.mweb) {
+        put(id, file)
+        put(url, file)
+        if (!partial) remember(url, [id], file)
+      }
       return one(file)
     } catch (e) {
       // A link cached before posts went out whole has its copy in files

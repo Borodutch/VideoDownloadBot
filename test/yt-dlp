@@ -14,7 +14,8 @@
 // been read before, or with "flip" in it from the page's 4th read on, by a -J
 // or a download from the page itself, as listed in $PAGES/<id>; the format's
 // link, signed anew in its query on every read, ends in its letter, and its
-// id is that letter too; one with "embed" in it is a generic page's <video>
+// id is that letter too (18 from the mweb player client: "formatless"
+// below); one with "embed" in it is a generic page's <video>
 // as yt-dlp tells one, a format "0" that says nothing else, whose link picks
 // the clip by its query, clip=<letter>; one with "multi" in it is a post, a
 // playlist of its n=<count> videos (1 without n; with "mvid" in it too, a
@@ -187,21 +188,34 @@ if (args.includes('-J') && url.includes('news')) {
 const pages = process.env.PAGES
 const log = pages ? join(pages, id) : undefined
 if (log && args.includes('--cookies')) appendFileSync(log, `cookies ${args[args.indexOf('--cookies') + 1]}\n`)
+// how many times the page has been read before
+const reads = log && existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l === 'read').length : 0
+const before = reads > 0
+// Whether it asks for the mweb player client alone: as yt-dlp does, it goes
+// by the last --extractor-args youtube:…, which replaces any before it whole
+const mweb = args.filter((a, i) => args[i - 1] === '--extractor-args' && /^youtube:/i.test(a)).at(-1) === 'youtube:player_client=mweb'
 // One with "formatless" in it is a YouTube video whose -J finds no format the
-// -f takes (#1136) unless it asks for the mweb player client alone
-// (--extractor-args youtube:player_client=mweb), or never with "always" in it
-// too, and says so as yt-dlp does, as another site's extractor with
-// "xhamster" in it; with "unavailable" in it, it's an unavailable video
-// instead, every time. A channel's ("channel") lists its links all the same,
-// and it's its first video. Its every -J but that list's notes "J", then
-// " -v" when verbose and " mweb" with that client, in $PAGES/<id>. Verbose,
-// it prints debug lines first, a warning among them as yt-dlp prints one with
+// -f takes (#1136) unless it asks for the mweb player client alone (mweb),
+// which finds format 18, or never with "always" in it too, and says so as
+// yt-dlp does, as another site's extractor with "xhamster" in it; with
+// "unavailable" in it, it's an unavailable video instead, every time. With
+// "later" in it, it's none of that until its page has been read once, as a
+// video YouTube stops serving whole while its job waits, and with "early" in
+// it, none of that once its page has been read, as one YouTube serves whole
+// again. A channel's ("channel") lists its links all the same, and it's its
+// first video. Its every -J but that list's notes "J", then " -v" when
+// verbose and " mweb" with that client, in $PAGES/<id>. Verbose, it prints
+// debug lines first, a warning among them as yt-dlp prints one with
 // --no-warnings, and an "always" one a warning over 8000 characters long
 // before that; one that fails then prints a traceback after its error, ending
 // in the error's ExtractorError, as yt-dlp 2026.11.24 does.
-if (args.includes('-J') && url.includes('formatless') && !(url.includes('channel') && args.includes('--flat-playlist'))) {
+if (
+  args.includes('-J') &&
+  url.includes('formatless') &&
+  (url.includes('early') ? !before : before || !url.includes('later')) &&
+  !(url.includes('channel') && args.includes('--flat-playlist'))
+) {
   const verbose = args.includes('-v')
-  const mweb = args[args.indexOf('youtube:player_client=mweb') - 1] === '--extractor-args'
   const always = url.includes('always')
   const unavailable = url.includes('unavailable')
   if (log) appendFileSync(log, `${['J', verbose && '-v', mweb && 'mweb'].filter(Boolean).join(' ')}\n`)
@@ -230,9 +244,6 @@ if (args.includes('-J') && url.includes('formatless') && !(url.includes('channel
     process.exit(1)
   }
 }
-// how many times the page has been read before
-const reads = log && existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l === 'read').length : 0
-const before = reads > 0
 // The page read: the letter of the format it picks
 function read() {
   if (log) appendFileSync(log, 'read\n')
@@ -250,7 +261,7 @@ if (args.includes('-J')) {
     extractor_key: embed ? 'HTML5MediaEmbed' : reel ? 'Instagram' : multi ? 'Twitter' : 'Youtube',
     title: 'Video',
     webpage_url: url,
-    format_id: embed ? '0' : letter,
+    format_id: embed ? '0' : mweb ? '18' : letter,
     url: embed
       ? `https://media.example/${id}/video.mp4?clip=${letter}`
       : `https://media.example/${id}/${letter}.mp4?sig=${Math.random().toString(36).slice(2)}`,

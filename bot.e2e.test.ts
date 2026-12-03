@@ -3242,14 +3242,40 @@ e2e(
   30_000,
 )
 
+// The files rows (key: file_id) and the links rows' links in the database in
+// data, once its bot is gone
+function cache(data: string) {
+  const db = new Database(join(data, 'bot.sqlite'))
+  try {
+    const rows = db.query<{ key: string; file_id: string }, []>('SELECT key, file_id FROM files').all()
+    const links = db.query<{ url: string }, []>('SELECT url FROM links').all()
+    return { files: Object.fromEntries(rows.map((r) => [r.key, r.file_id])), links: links.map((r) => r.url).sort() }
+  } finally {
+    db.close()
+  }
+}
+
+// A cached copy that went out before videos had their size (#281), as the
+// bot caches one: its file_id under the link and its video's key, and the
+// link's row in links. The fake Bot API resends it without a size, so the
+// link sent again downloads its video again to replace it (a refresh).
+function unsized(data: string, url: string, key: string, file: string) {
+  const db = new Database(join(data, 'bot.sqlite'))
+  db.run('CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, kind TEXT NOT NULL, file_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL)')
+  for (const k of [url, key]) db.run("INSERT INTO files VALUES (?, 'video', ?, 'Video', ?)", [k, file, url])
+  linked(db, url, key)
+  db.close()
+}
+
 e2e(
-  "bot: a YouTube page whose -J finds no format the -f takes (a channel's first video's too) is read once more asking for the mweb player client alone, verbose, and that run's stderr is logged; its video goes out if that run finds one, else the link fails with the first run's error. Another error, or another site's, is read once",
+  "bot: a YouTube page whose -J finds no format the -f takes (a channel's first video's too) is read once more asking for the mweb player client alone, verbose, and that run's stderr is logged; its video goes out if that run finds one, uncached, else the link fails with the first run's error. Another error, or another site's, is read once",
   async () => {
     // fmt1 has a format with mweb, fmt2 never does, fmt3's error is another
     // site's extractor's, fmt4's channel lists its links and its first video
     // has a format with mweb, and fmt5 is unavailable (test/yt-dlp)
     const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
-    const bot = start({ PAGES: pages })
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const bot = start({ PAGES: pages, DATA_DIR: data })
     const ids = ['fmt1', 'fmt2', 'fmt3', 'fmt4', 'fmt5']
     const links = [
       'fmt1&formatless',
@@ -3260,13 +3286,16 @@ e2e(
     ].map(postLink)
     let jobs: string[] = []
     let reads: string[] = []
+    let cached: ReturnType<typeof cache> | undefined
     try {
       links.forEach((url, n) => bot.link(n + 1, url))
       await bot.until(() => [1, 2, 3, 4, 5].every((chat) => done(bot, chat)))
       reads = ids.map((id) => readFileSync(join(pages, id), 'utf8'))
     } finally {
       jobs = await bot.stop()
+      cached = cache(data)
       rmSync(pages, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
     }
     // the -J runs, each noted as it began, then the page read (a channel's
     // list of links read first)
@@ -3313,8 +3342,219 @@ e2e(
     )
     expect(end).toEndWith(`\nyt_dlp.utils.ExtractorError: ${error('fmt2').slice('ERROR: '.length)}`)
     expect(jobs.map((l) => l.split(' ')[1]).sort()).toEqual(['fail:failed', 'fail:failed', 'fail:failed', 'ok', 'ok'])
+    // what fmt1's and fmt4's second runs found went out, and isn't cached
+    expect(cached).toEqual({ files: {}, links: [] })
   },
   30_000,
+)
+
+test('test/yt-dlp: as in yt-dlp, the last --extractor-args youtube:… is the one a "formatless" link goes by', async () => {
+  // what a -J of a "formatless" link finds with more before it: its format's
+  // id, or the error
+  const find = async (...more: string[]) => {
+    const p = Bun.spawn(
+      [process.execPath, join(import.meta.dir, 'test', 'yt-dlp'), ...more, '-J', postLink('x&formatless')],
+      { stdout: 'pipe', stderr: 'pipe' },
+    )
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
+    return code ? err.trim() : JSON.parse(out).format_id
+  }
+  const mweb = ['--extractor-args', 'youtube:player_client=mweb']
+  const skip = ['--extractor-args', 'youtube:player_skip=webpage']
+  const tab = ['--extractor-args', 'youtubetab:skip=webpage']
+  const error = 'ERROR: [youtube] x: Requested format is not available. Use --list-formats for a list of available formats'
+  const found = await Promise.all([[], mweb, [...skip, ...mweb], [...mweb, ...skip], [...mweb, ...tab]].map((more) => find(...more)))
+  // a later youtube: one replaces mweb whole, another extractor's doesn't
+  expect(found).toEqual([error, '18', '18', error, '18'])
+}, 30_000)
+
+e2e(
+  "bot: the copy a YouTube page's mweb read finds isn't cached: its link sent again downloads it again, and a read that finds the video whole sends that copy, which is cached and from then on goes out for an mweb read of the video too",
+  async () => {
+    // fmtc1&formatless has a format only with the mweb client, 18
+    // (test/yt-dlp), as has another link to the same video; without
+    // "formatless" its page is the same video, as YouTube serves it whole
+    // again. Each link goes once the one before it is over: one whose job
+    // runs would follow it, and the last one is read once the whole copy is
+    // cached.
+    const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const bot = start({ PAGES: pages, DATA_DIR: data })
+    const mweb = postLink('fmtc1&formatless')
+    const whole = postLink('fmtc1')
+    const other = postLink('fmtc1&formatless&x=1')
+    let jobs: string[] = []
+    let read = ''
+    let cached: ReturnType<typeof cache> | undefined
+    try {
+      for (const [n, url] of [mweb, mweb, whole, other].entries()) {
+        bot.link(n + 1, url)
+        await bot.until(() => bot.jobs().length === n + 1)
+      }
+      read = readFileSync(join(pages, 'fmtc1'), 'utf8')
+    } finally {
+      jobs = await bot.stop()
+      cached = cache(data)
+      rmSync(pages, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    // the mweb read's copy twice, each one downloaded, then the whole one,
+    // then the other link's mweb read, which finds the whole copy under its
+    // video's key and sends it
+    expect(read).toBe('J\nJ -v mweb\nread\n'.repeat(2) + 'read\n' + 'J\nJ -v mweb\nread\n')
+    const copy = `v${bot.videos()[2]!.unique!.slice(1)}`
+    expect(bot.videos().map((c) => [c.chat, c.upload, c.by])).toEqual([
+      [1, true, undefined],
+      [2, true, undefined],
+      [3, true, undefined],
+      [4, false, copy],
+    ])
+    expect(jobs.map((l) => l.split(' ')[1])).toEqual(['ok', 'ok', 'ok', 'cached'])
+    // the whole copy is cached under its link, its video's key and the other
+    // link, and the first mweb read's link has no row: sent again, it reads
+    // the page again
+    expect(cached).toEqual({ files: { [whole]: copy, [other]: copy, 'Youtube:fmtc1': copy }, links: [whole, other] })
+  },
+  30_000,
+)
+
+e2e(
+  "bot: a refresh of an unsized video whose page only the mweb read can read stops there: the old copy stays, cached as it was",
+  async () => {
+    // fmto1's copy went out without its size, so it's downloaded again to
+    // replace it, and its page has a format only with the mweb client
+    // (test/yt-dlp): that copy, mostly 360p, would take the whole one's
+    // place in the chat and under every key
+    const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const url = postLink('fmto1&formatless')
+    unsized(data, url, 'Youtube:fmto1', 'unsized1')
+    const bot = start({ PAGES: pages, DATA_DIR: data })
+    let jobs: string[] = []
+    let read = ''
+    let cached: ReturnType<typeof cache> | undefined
+    try {
+      bot.link(1, url)
+      await bot.until(() => bot.jobs().length === 1)
+      read = readFileSync(join(pages, 'fmto1'), 'utf8')
+    } finally {
+      jobs = await bot.stop()
+      cached = cache(data)
+      rmSync(pages, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    // the old copy went out, and nothing in its place
+    expect(read).toBe('J\nJ -v mweb\nread\n')
+    expect(bot.videos().map((c) => [c.chat, c.upload, c.by])).toEqual([[1, false, 'unsized1']])
+    expect(bot.calls.filter((c) => c.method === 'deleteMessage')).toEqual([])
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatch(/^job fail:quiet host=www\.youtube\.com metaq=\S+ meta=\S+ total=/)
+    expect(bot.stderr()).toContain(`refresh failed ${url} an mweb copy`)
+    expect(cached).toEqual({ files: { [url]: 'unsized1', 'Youtube:fmto1': 'unsized1' }, links: [url] })
+  },
+  30_000,
+)
+
+e2e(
+  "bot: a download that fails from stale info reads the page again, and when only the mweb read can read it then, its copy isn't cached, nor does a refresh go on with it",
+  async () => {
+    // A minute is 500 ms. fmtl1's and fmtl2's pages have a format only with
+    // the mweb client once read before ("later", test/yt-dlp), and their
+    // downloads from the first read's info fail 3 MB in ("cut"). fmtl1's
+    // copy went out without its size, so it's downloaded again to replace it.
+    // Both wait for user 1's slot behind its long download, held until their
+    // info is stale, so each failed download reads the page again, with the
+    // mweb read.
+    const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const refresh = postLink('fmtl1&formatless&later&cut')
+    const plain = postLink('fmtl2&formatless&later&cut')
+    unsized(data, refresh, 'Youtube:fmtl1', 'unsized1')
+    const bot = start({ MINUTE_MS: '500', PAGES: pages, DATA_DIR: data })
+    const reads = (id: string) => (existsSync(join(pages, id)) ? readFileSync(join(pages, id), 'utf8') : '')
+    let jobs: string[] = []
+    let read: string[] = []
+    let cached: ReturnType<typeof cache> | undefined
+    try {
+      bot.link(1, 'dholdlong1')
+      await bot.until(() => bot.held('dholdlong1', 'dl'))
+      bot.link(1, refresh)
+      bot.link(1, plain)
+      // both pages read once: then their info only gets older
+      await bot.until(() => reads('fmtl1') === 'read\n' && reads('fmtl2') === 'read\n')
+      await Bun.sleep(1000)
+      bot.release('dholdlong1', 'dl')
+      await bot.until(() => bot.jobs().length === 3, 25_000)
+      read = ['fmtl1', 'fmtl2'].map(reads)
+    } finally {
+      bot.release('dholdlong1', 'dl')
+      jobs = await bot.stop()
+      cached = cache(data)
+      rmSync(pages, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    // each page read twice, the second time with the mweb read
+    expect(read).toEqual(['read\nJ\nJ -v mweb\nread\n', 'read\nJ\nJ -v mweb\nread\n'])
+    // fmtl1's old copy and nothing in its place (no message of the chat's
+    // deleted but its statuses), and long1's and fmtl2's copies downloaded
+    expect(bot.videos().map((c) => c.by ?? 'upload').sort()).toEqual(['unsized1', 'upload', 'upload'])
+    const n = (m: string) => bot.calls.filter((c) => c.chat === 1 && c.method === m).length
+    expect(n('deleteMessage')).toBe(n('sendMessage'))
+    expect(bot.stderr()).toContain(`refresh failed ${refresh} an mweb copy`)
+    expect(jobs.filter((l) => /^job ok host=www\.youtube\.com .*lane=long /.test(l))).toHaveLength(1)
+    expect(jobs.filter((l) => /^job fail:quiet host=www\.youtube\.com .*lane=short .* reread=1 dl=\S+ mb=\d+ total=/.test(l))).toHaveLength(1)
+    expect(jobs.filter((l) => /^job ok host=www\.youtube\.com .*lane=short .* reread=1 dropped=3 dl=\S+ mb=5 /.test(l))).toHaveLength(1)
+    // fmtl1 keeps its old copy, fmtl2's isn't cached
+    const files = Object.entries(cached!.files).filter(([key]) => /fmtl/.test(key))
+    expect(Object.fromEntries(files)).toEqual({ [refresh]: 'unsized1', 'Youtube:fmtl1': 'unsized1' })
+    expect(cached!.links).not.toContain(plain)
+  },
+  45_000,
+)
+
+e2e(
+  "bot: a download that fails from the mweb read's stale info reads the page again, and when that read finds the video whole, its copy is cached",
+  async () => {
+    // A minute is 500 ms. fmte1's page has a format only with the mweb client
+    // until it has been read once ("early", test/yt-dlp), and its download
+    // from the first read's info fails 3 MB in ("cut"). It waits for user
+    // 1's slot behind its long download, held until its info is stale, so
+    // the failed download reads the page again, which finds the video whole.
+    const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const url = postLink('fmte1&formatless&early&cut')
+    const bot = start({ MINUTE_MS: '500', PAGES: pages, DATA_DIR: data })
+    const reads = () => (existsSync(join(pages, 'fmte1')) ? readFileSync(join(pages, 'fmte1'), 'utf8') : '')
+    let jobs: string[] = []
+    let read = ''
+    let cached: ReturnType<typeof cache> | undefined
+    try {
+      bot.link(1, 'dholdlong1')
+      await bot.until(() => bot.held('dholdlong1', 'dl'))
+      bot.link(1, url)
+      // the page read once, with the mweb read: then its info only gets older
+      await bot.until(() => reads() === 'J\nJ -v mweb\nread\n')
+      await Bun.sleep(1000)
+      bot.release('dholdlong1', 'dl')
+      await bot.until(() => bot.jobs().length === 2, 25_000)
+      read = reads()
+    } finally {
+      bot.release('dholdlong1', 'dl')
+      jobs = await bot.stop()
+      cached = cache(data)
+      rmSync(pages, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    // read again whole, another format than the mweb read's, and downloaded
+    // from that
+    expect(read).toBe('J\nJ -v mweb\nread\nread\n')
+    expect(jobs.filter((l) => /^job ok host=www\.youtube\.com .*lane=short .* reread=1 dropped=3 dl=\S+ mb=5 /.test(l))).toHaveLength(1)
+    // that copy is cached under its link and its video's key
+    expect(cached!.files['Youtube:fmte1']).toMatch(/^v\d+$/)
+    expect(cached!.files[url]).toBe(cached!.files['Youtube:fmte1'])
+    expect(cached!.links).toContain(url)
+  },
+  45_000,
 )
 
 e2e(
