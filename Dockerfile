@@ -37,10 +37,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 # YouTube format.
 COPY --from=denoland/deno:2.9.8@sha256:a0d88a7fcbd44f062cba2748e19df67d30290ad12aa203c7c1e0b12462c483f0 /usr/bin/deno /usr/local/bin/deno
 RUN out=$(echo 'console.log(1)' | deno run --ext=js --no-code-cache --no-prompt --no-remote --no-lock --node-modules-dir=none --no-config --no-npm --cached-only - 2>&1) && [ "$out" = 1 ]
-# A pinned nightly, so this layer stays cached (an unpinned URL is downloaded again on every build). The bot
-# updates it to the latest nightly before it starts polling and then daily (a failed update is tried again within
-# the hour), so it still runs the newest nightly.
-ADD --checksum=sha256:e96ebc0e090ad01514ed97f87f13f31abd3711a5ca595fbcc0544cde4227f96b --chmod=755 https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.10.23.233055/yt-dlp_linux /usr/local/bin/yt-dlp
+# The newest nightly when the image is built, not a pinned one: the bot updates yt-dlp to the newest nightly before
+# it starts polling and then daily, but when that first update fails (GitHub's API limit, #416) it polls on the
+# image's yt-dlp until a retry works (about an hour, a day if none does), and a pin falls behind YouTube's player
+# (2026.10.23's solver failed on it by 2026-12-02, #1310). Every build asks GitHub for it: once BuildKit holds a
+# download, only for the ETag (HEAD requests), keeping this layer until a new nightly is out. A build that can't reach
+# GitHub fails, and the running container stays. Run once here, so a download that doesn't run (an error page) fails
+# the build.
+ADD --chmod=755 https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux /usr/local/bin/yt-dlp
+RUN ["yt-dlp", "--version"]
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile

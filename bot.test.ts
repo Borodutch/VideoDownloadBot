@@ -1956,6 +1956,16 @@ test("YTDLP, KEEPALIVE: yt-dlp solves YouTube's JS challenges on Deno alone, not
   }
 })
 
+test("Dockerfile: the image's yt-dlp is the newest nightly when it's built, which a run checks, not a pin that YouTube's player outgrows: a container whose first self-update fails polls on it (#1310)", async () => {
+  // the bot's stage, the last one
+  const file = (await Bun.file(`${import.meta.dir}/Dockerfile`).text()).split(/^FROM /m).at(-1)!
+  const add = file.match(/^ADD .*\/usr\/local\/bin\/yt-dlp$/gm) ?? []
+  expect(add).toHaveLength(1)
+  expect(add[0]).toContain(' https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux ')
+  expect(add[0]).not.toContain('--checksum')
+  expect(file).toContain(`${add[0]}\nRUN ["yt-dlp", "--version"]`)
+})
+
 // selfUpdate with tries resolving to codes in turn (yt-dlp's exit code, null
 // when its time limit stopped it) and pauses that pass at once: the first
 // try's code, how many tries ran, the pauses and the lines logged
