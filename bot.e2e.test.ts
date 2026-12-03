@@ -1479,8 +1479,8 @@ for (const mode of ['rollback', 'WAL'])
     `bot: a deploy's handover holding the database's write lock holds up its start rather than ending it, the file in ${mode} mode`,
     async () => {
       // the old container, still polling, has the write lock as the new one
-      // starts, on a database with the tables the bot had before sent (files,
-      // sized): creating sent waits for it
+      // starts, on a database with the tables the bot had before links and
+      // sent (files, sized): creating links, the first it lacks, waits for it
       const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
       const db = new Database(join(data, 'bot.sqlite'))
       if (mode === 'WAL') db.run('PRAGMA journal_mode = WAL')

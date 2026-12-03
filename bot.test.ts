@@ -658,9 +658,10 @@ test("wal: bot.sqlite goes into WAL with synchronous NORMAL, at once or not at a
       db.query('PRAGMA busy_timeout').get(),
     ]
     const before = [{ journal_mode: 'delete' }, { synchronous: 2 }, { timeout: 10000 }]
-    // its write lock, then its read lock (the commit that switches waits for
-    // readers): the switch fails at once on either, and NORMAL isn't set in
-    // rollback mode
+    // its write lock, then its read lock: the switch fails at once on either,
+    // and NORMAL isn't set in rollback mode (a wait would show on the read
+    // lock: the commit that switches waits for readers, while SQLite fails
+    // the write lock at once anyway)
     for (const lock of ['BEGIN IMMEDIATE', 'BEGIN']) {
       old.run(lock)
       old.query('SELECT count(*) FROM t').get()
