@@ -3243,12 +3243,11 @@ e2e(
 )
 
 e2e(
-  "bot: a YouTube page whose -J finds no format the -f takes (a channel's first video's too) is read once more, verbose, and that run's stderr is logged; its video goes out if that run finds one, else the link fails with the first run's error. Another error, or another site's, is read once",
+  "bot: a YouTube page whose -J finds no format the -f takes (a channel's first video's too) is read once more asking for the mweb player client alone, verbose, and that run's stderr is logged; its video goes out if that run finds one, else the link fails with the first run's error. Another error, or another site's, is read once",
   async () => {
-    // fmt1 has a format the second time, fmt2 never does, fmt3's error is
-    // another site's extractor's, fmt4's channel lists its links and its
-    // first video has a format the second time, and fmt5 is unavailable
-    // (test/yt-dlp)
+    // fmt1 has a format with mweb, fmt2 never does, fmt3's error is another
+    // site's extractor's, fmt4's channel lists its links and its first video
+    // has a format with mweb, and fmt5 is unavailable (test/yt-dlp)
     const pages = mkdtempSync(join(tmpdir(), 'bot-e2e-pages-'))
     const bot = start({ PAGES: pages })
     const ids = ['fmt1', 'fmt2', 'fmt3', 'fmt4', 'fmt5']
@@ -3271,7 +3270,7 @@ e2e(
     }
     // the -J runs, each noted as it began, then the page read (a channel's
     // list of links read first)
-    expect(reads).toEqual(['J\nJ -v\nread\n', 'J\nJ -v\n', 'J\n', 'read\nJ\nJ -v\nread\n', 'J\n'])
+    expect(reads).toEqual(['J\nJ -v mweb\nread\n', 'J\nJ -v mweb\n', 'J\n', 'read\nJ\nJ -v mweb\nread\n', 'J\n'])
     expect(bot.videos().map((c) => [c.chat, c.upload]).sort()).toEqual([
       [1, true],
       [4, true],

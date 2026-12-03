@@ -188,22 +188,23 @@ const pages = process.env.PAGES
 const log = pages ? join(pages, id) : undefined
 if (log && args.includes('--cookies')) appendFileSync(log, `cookies ${args[args.indexOf('--cookies') + 1]}\n`)
 // One with "formatless" in it is a YouTube video whose -J finds no format the
-// -f takes (#1136) the first time, or every time with "always" in it too, and
-// says so as yt-dlp does, as another site's extractor with "xhamster" in it;
-// with "unavailable" in it, it's an unavailable video instead, every time. A
-// channel's ("channel") lists its links all the same, and it's its first
-// video. Its every -J but that list's notes "J", or "J -v" when verbose, in
-// $PAGES/<id> (without $PAGES, every one fails). Verbose, it prints debug
-// lines first, a warning among them as yt-dlp prints one with --no-warnings,
-// and an "always" one a warning over 8000 characters long before that; one
-// that fails then prints a traceback after its error, ending in the error's
-// ExtractorError, as yt-dlp 2026.11.24 does.
+// -f takes (#1136) unless it asks for the mweb player client alone
+// (--extractor-args youtube:player_client=mweb), or never with "always" in it
+// too, and says so as yt-dlp does, as another site's extractor with
+// "xhamster" in it; with "unavailable" in it, it's an unavailable video
+// instead, every time. A channel's ("channel") lists its links all the same,
+// and it's its first video. Its every -J but that list's notes "J", then
+// " -v" when verbose and " mweb" with that client, in $PAGES/<id>. Verbose,
+// it prints debug lines first, a warning among them as yt-dlp prints one with
+// --no-warnings, and an "always" one a warning over 8000 characters long
+// before that; one that fails then prints a traceback after its error, ending
+// in the error's ExtractorError, as yt-dlp 2026.11.24 does.
 if (args.includes('-J') && url.includes('formatless') && !(url.includes('channel') && args.includes('--flat-playlist'))) {
   const verbose = args.includes('-v')
+  const mweb = args[args.indexOf('youtube:player_client=mweb') - 1] === '--extractor-args'
   const always = url.includes('always')
   const unavailable = url.includes('unavailable')
-  const tried = log && existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('J')).length : 0
-  if (log) appendFileSync(log, verbose ? 'J -v\n' : 'J\n')
+  if (log) appendFileSync(log, `${['J', verbose && '-v', mweb && 'mweb'].filter(Boolean).join(' ')}\n`)
   if (verbose)
     console.error(
       [
@@ -212,7 +213,7 @@ if (args.includes('-J') && url.includes('formatless') && !(url.includes('channel
         '[debug] WARNING: [youtube] [jsc:bun] bun version 1.4.5 is not supported! 1.3.14 is the last supported bun version. DO NOT open a bug report even if you encounter any errors!',
       ].join('\n'),
     )
-  if (!log || always || unavailable || !tried) {
+  if (always || unavailable || !mweb) {
     const why = unavailable
       ? `[youtube] ${id}: Video unavailable`
       : `[${url.includes('xhamster') ? 'XHamster' : 'youtube'}] ${id}: Requested format is not available. Use --list-formats for a list of available formats`

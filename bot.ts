@@ -564,21 +564,25 @@ async function ytdlp(args: string[], timeout = 30 * 60_000, signal?: AbortSignal
   }
 }
 
-// YouTube's -J now and then finds no format the -f takes for a video that
-// downloads fine minutes or days later (#1136: 54 jobs in 14 days, in every
-// category; one video's link failed for 25 minutes on end while others went
-// out). What yt-dlp skipped, and why (a JS challenge it couldn't solve, a GVS
-// PO token it lacks, a client YouTube serves SABR alone, DRM), it says in
-// warnings that --no-warnings hides, or in debug lines. Another site's is its
-// formats all failing PROTOCOLS, which no second run changes.
+// YouTube's -J now and then finds no format the -f takes (#1136: 54 jobs in
+// 14 days, in every category). For some videos, for hours or days, the bot's
+// logged-in session gets nothing it can download from yt-dlp's default
+// clients: tv_samsung's formats are DRM-protected, web_embedded's player is
+// UNPLAYABLE, and web's are SABR alone, without links. The mweb client's are
+// SABR alone too, but for format 18 (360p, H.264 and AAC in one MP4), which
+// YouTube serves whole and without a GVS PO token, which the bot can't make.
+// Another site's is its formats all failing PROTOCOLS, which no second run
+// changes.
 const FORMATLESS = /^ERROR: \[youtube\] .*: Requested format is not available/
 
-// yt-dlp -J of url, by until. After FORMATLESS it runs once more, with -v
-// (debug lines, warnings among them), and that run's stderr is logged as
-// "formatless <url> ok|failed <its last 8000 characters as a JSON string>":
-// Docker splits a line over 16 KB. Should that run fail too, the first one's
-// error stands: a verbose run's stderr ends in a traceback, not in the error
-// job() judges.
+// yt-dlp -J of url, by until. After FORMATLESS it runs once more asking for the
+// mweb client alone (yt-dlp still adds web_music for a music.youtube.com link
+// and more for an age-gated video), and with -v (debug lines, warnings among
+// them), and that run's stderr is logged as "formatless <url> ok|failed <its
+// last 8000 characters as a JSON string>": Docker splits a line over 16 KB.
+// Should that run fail too, the first one's error stands: a verbose run's
+// stderr ends in a traceback, not in the error job() judges. That
+// --extractor-args replaces an earlier youtube: one whole, so YTDLP has none.
 async function dump(args: string[], url: string, until: number) {
   const run = (more: string[]) => ytdlp([...args, ...more, '-J', url], until - Date.now())
   try {
@@ -588,7 +592,7 @@ async function dump(args: string[], url: string, until: number) {
     const log = (how: string, err: string) =>
       console.error('formatless', url, how, JSON.stringify(err.trim().slice(-8000)))
     try {
-      const r = await run(['-v'])
+      const r = await run(['--extractor-args', 'youtube:player_client=mweb', '-v'])
       log('ok', r.err)
       return r
     } catch (again) {
