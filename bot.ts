@@ -1432,6 +1432,31 @@ export async function drop(dir: string) {
 export const outcome = (e: unknown) =>
   e instanceof Fail ? `fail:${e.key ?? 'quiet'}` : e instanceof Timeout ? 'timeout' : 'error'
 
+// Puts bot.sqlite in WAL mode with synchronous NORMAL (#1331). In rollback
+// mode each commit synced the journal, its directory and the file, holding
+// readers out all along, and bun:sqlite runs it on the event loop: under the
+// server's IO load commits took about a second each, and the bot was held
+// still most of the time, once for over 30 s. In WAL a commit appends to
+// bot.sqlite-wal without a sync. The checkpoint that copies 1000 pages of it
+// back into the file syncs, run by the commit that crosses it (0.3-0.5 s).
+// A power cut can lose the last commits, never the file. A reader never
+// waits for a writer, so another process's lock fails only the bot's
+// writes. The mode stays in the file, and whatever opens it next follows
+// (a deploy's old container too); synchronous is this connection's, and
+// only for WAL, since in rollback mode NORMAL could cost the file in a power
+// cut. Returns whether it's in WAL; a lock it meets fails it, logged.
+export function wal(db: Database) {
+  try {
+    const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get()!.journal_mode
+    if (mode === 'wal') db.run('PRAGMA synchronous = NORMAL')
+    console.log(`bot.sqlite journal: ${mode}`)
+    return mode === 'wal'
+  } catch (e) {
+    console.error('bot.sqlite journal:', (e as Error).message)
+    return false
+  }
+}
+
 function main() {
   const db = new Database(join(DATA, 'bot.sqlite'), { create: true })
   // During a deploy's handover the old container, still polling, writes to
@@ -1443,12 +1468,13 @@ function main() {
   db.run(
     'CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, kind TEXT NOT NULL, file_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL)',
   )
-  // The cache's statements, like sent's below: past the start, one that meets
-  // another process's lock on the file fails at once (a deploy's old
-  // container writes files, sized and sent as its last jobs finish). It's
-  // logged and comes to undefined, which costs a request at most a download:
-  // a read that fails is a miss, and a write that fails once the file is out
-  // leaves the chat its file.
+  // The cache's statements, like sent's below: past the start, a write that
+  // meets another process's lock on the file fails at once (a deploy's old
+  // container writes files, sized and sent as its last jobs finish). A read
+  // meets no lock in WAL (wal()), but can still fail (a disk error). Either
+  // is logged and comes to undefined, which costs a request at most a
+  // download: a read that fails is a miss, and a write that fails once the
+  // file is out leaves the chat its file.
   const cache = <T>(what: string, statement: () => T) => {
     try {
       return statement()
@@ -1539,6 +1565,14 @@ function main() {
 
   const promo = promos(db)
   db.run('PRAGMA busy_timeout = 0')
+  // In WAL from here on (wal()). The switch needs the write lock, and like
+  // any statement past the start it doesn't wait for it: on the first deploy
+  // in WAL the old container, still in rollback mode, holds it for seconds at
+  // a time, and a wait would hold this one's start. Until it's in, it's
+  // tried again every 5 s.
+  if (!wal(db)) {
+    const again = setInterval(() => wal(db) && clearInterval(again), 5_000)
+  }
   const bot = new Bot(env.TOKEN!, {
     client: { apiRoot: API, timeoutSeconds: 3600, fetch: apiFetch },
   })
@@ -2534,8 +2568,8 @@ function main() {
     // failure). A link cached before posts went out whole counts too: its
     // page is read first, and that copy goes out if nothing new can be had
     // (job()). A
-    // copy whose row another process's lock keeps from being read counts as
-    // none (get()). When that answer fails (the query is too old by now),
+    // copy whose row can't be read counts as none (get()). When that answer
+    // fails (the query is too old by now),
     // nobody would see the video: there's no job.
     if ((called || (left() <= 0 && !draining) || (url && (recall(url) || get(url)))) && !(await say(url ? 'downloading' : 'help'))) return
     if (!url) return

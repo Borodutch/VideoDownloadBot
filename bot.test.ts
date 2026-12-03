@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import { Api, HttpError, InputFile, type Transformer } from 'grammy'
 import type { Message } from 'grammy/types'
 import { Database } from 'bun:sqlite'
-import { createReadStream, type ReadStream } from 'node:fs'
+import { createReadStream, mkdtempSync, type ReadStream, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { type AddressInfo, createServer, type Socket } from 'node:net'
 import type { Readable } from 'node:stream'
 import {
@@ -54,6 +56,7 @@ import {
   updateOnce,
   urls,
   videos,
+  wal,
   YTDLP,
 } from './bot'
 import { lang, t } from './i18n'
@@ -634,6 +637,49 @@ test('census: audience by chat type and recency, blocked private chats unreachab
   c.member(2, 'member') // unblocked
   c.seen(2, 2, 'private')
   expect(c.stats().audience.private.unreachable).toBe(0)
+})
+
+test("wal: bot.sqlite goes into WAL with synchronous NORMAL, and while another connection's lock keeps it in rollback mode it stays as it was, synchronous too", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wal-'))
+  const file = join(dir, 'bot.sqlite')
+  const db = new Database(file)
+  // a deploy's old container, in rollback mode
+  const old = new Database(file)
+  try {
+    db.run('CREATE TABLE t (x)')
+    // FULL, as on Linux in either mode (macOS's SQLite has WAL default to
+    // NORMAL): a WAL without NORMAL shows
+    db.run('PRAGMA synchronous = FULL')
+    const mode = () => [db.query('PRAGMA journal_mode').get(), db.query('PRAGMA synchronous').get()]
+    // the switch fails at once on its write lock (busy_timeout 0, as past
+    // the bot's start), and NORMAL isn't set in rollback mode
+    old.run('BEGIN IMMEDIATE')
+    expect(wal(db)).toBe(false)
+    expect(mode()).toEqual([{ journal_mode: 'delete' }, { synchronous: 2 }])
+    old.run('ROLLBACK')
+    expect(wal(db)).toBe(true)
+    expect(mode()).toEqual([{ journal_mode: 'wal' }, { synchronous: 1 }])
+    // the old one follows, its writes go in, and it reads the bot's
+    old.run('INSERT INTO t VALUES (1)')
+    db.run('INSERT INTO t VALUES (2)')
+    expect(old.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+    expect(old.query('SELECT x FROM t ORDER BY x').values()).toEqual([[1], [2]])
+    // and again, it's in already
+    expect(wal(db)).toBe(true)
+    // a mode the switch answers with instead, without a throw, keeps its
+    // synchronous too
+    const memory = new Database(':memory:')
+    memory.run('PRAGMA synchronous = FULL')
+    expect(wal(memory)).toBe(false)
+    expect([memory.query('PRAGMA journal_mode').get(), memory.query('PRAGMA synchronous').get()]).toEqual([
+      { journal_mode: 'memory' },
+      { synchronous: 2 },
+    ])
+  } finally {
+    old.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 // Jobs that run until the test ends them: started = the order they got a turn

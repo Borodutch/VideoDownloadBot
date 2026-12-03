@@ -15,10 +15,11 @@ import { lang } from './i18n'
 // Off when: PROMO=off, no PROMO_TOKEN (nothing would be measured), the config
 // says so (bots.videodownloadbot.enabled, a campaign's status), or the config
 // couldn't be read for an hour.
-// Once the bot is up, a statement that meets another process's lock on the
+// Once the bot is up, a write that meets another process's lock on the
 // database throws at once (busy_timeout 0, bot.ts): a deploy's old container
-// may be writing. Promo's reads and writes only log that, so a promo stat
-// never fails a reply or ends the bot.
+// may be writing. A read meets no lock in WAL (wal(), bot.ts), but can still
+// fail. Promo's reads and writes only log that, so a promo stat never fails
+// a reply or ends the bot.
 
 export const BOT = 'videodownloadbot'
 const STALE = 3600_000

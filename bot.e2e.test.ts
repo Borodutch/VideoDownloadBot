@@ -1336,27 +1336,28 @@ e2e(
 )
 
 e2e(
-  "bot: in a chat it isn't in, a plain reply that comes while another process holds the database's lock is answered once its video is found, as any other",
+  "bot: in a chat it isn't in, a plain reply whose link's cache reads fail is answered once its video is found, as any other",
   async () => {
     const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
     const db = new Database(join(data, 'bot.sqlite'))
+    // the test's rename waits for the bot's writes
+    db.run('PRAGMA busy_timeout = 10000')
     const bot = start({ STORAGE_CHAT: '9', DATA_DIR: data })
     try {
       // up, past the tables set up at start, and done writing: its first
       // link's video is out and cached
       bot.link(1, 'short1')
       await bot.until(() => bot.calls.some((c) => c.chat === 1 && c.method === 'deleteMessage'))
-      // The lock another process's commit holds, which fails the bot's reads
-      // too: each of the cache's that the reply's link meets (whether the bot
-      // has a copy, before it's answered, and the job's) counts as a miss
-      db.run('BEGIN EXCLUSIVE')
+      // The cache's reads fail (away()): each that the reply's link meets
+      // (whether the bot has a copy, before it's answered, and the job's)
+      // counts as a miss
+      const back = ['files', 'links'].map((table) => away(db, table))
       bot.guest(25, 'short25', 'reply', 'https://www.youtube.com/watch?v=video25')
       await bot.until(() => bot.reply(25).length > 0)
-      db.run('ROLLBACK')
+      for (const put of back) put()
       await bot.until(() => bot.reply(25).includes('video'))
       expect(bot.running()).toBe(true)
     } finally {
-      if (db.inTransaction) db.run('ROLLBACK')
       db.close()
       await bot.stop()
       rmSync(data, { recursive: true, force: true })
@@ -2047,13 +2048,13 @@ e2e(
   30_000,
 )
 
-// The cache's statements meet another process's lock on bot.sqlite (a
-// deploy's old container finishing its jobs) and fail at once: past the
-// start busy_timeout is 0. The tests below hold the lock from the test
-// process, BEGIN IMMEDIATE for the write lock and BEGIN EXCLUSIVE for the one
-// a commit takes, which keeps readers out too, and take it once the bot is up
-// (its start would wait for it, then stop). Each keeps it while the bot's
-// drain lets the handlers finish. locked() opens the database with seed in
+// The cache's writes meet another process's lock on bot.sqlite (a deploy's
+// old container finishing its jobs) and fail at once: past the start
+// busy_timeout is 0. The tests below hold the write lock from the test
+// process (BEGIN IMMEDIATE), and take it once the bot is up (its start would
+// wait for it, then stop). Each keeps it while the bot's drain lets the
+// handlers finish. In WAL the lock fails none of the bot's reads, so a test
+// of a read that fails has its table renamed away (away()). locked() opens the database with seed in
 // the cache, each row a key, its file_id and the video's link; its own lock
 // waits for the bot's writes. It creates both tables the tests read once the
 // bot is gone (files, sized): a bot that never came up then fails its test
@@ -2065,6 +2066,16 @@ function locked(data: string, seed: [key: string, file: string, url: string][] =
   for (const row of seed) db.run("INSERT INTO files VALUES (?1, 'video', ?2, 'Video', ?3)", row)
   db.run('PRAGMA busy_timeout = 10000')
   return db
+}
+
+// Renames one of bot.sqlite's tables away, and returns what brings it back:
+// meanwhile each of the bot's statements on it fails, a read too. In WAL
+// (wal()) another process's lock fails none of the bot's reads, though an
+// error still can (a disk error); this one fails them the same way in any
+// mode.
+function away(db: Database, table: string) {
+  db.run(`ALTER TABLE ${table} RENAME TO ${table}_away`)
+  return () => db.run(`ALTER TABLE ${table}_away RENAME TO ${table}`)
 }
 
 // A link cached as the bot caches one: its row in links, with the key of its
@@ -2235,13 +2246,12 @@ e2e(
 )
 
 e2e(
-  "bot: a cached link whose row can't be read while another process commits is downloaded again, not failed",
+  "bot: a cached link whose row can't be read is downloaded again, not failed",
   async () => {
-    // A commit holds the lock that keeps readers out (BEGIN EXCLUSIVE here
-    // holds it all along): every read of the cache fails at once, and is a
-    // miss. Thrown, the first one failed the request before anything went
-    // out, here a guest reply's, whose video is uploaded to the storage chat
-    // and edited into the reply.
+    // Every read of the cache fails (away()), and is a miss. Thrown, the
+    // first one failed the request before anything went out, here a guest
+    // reply's, whose video is uploaded to the storage chat and edited into
+    // the reply.
     const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
     const link = (v: string) => `https://www.youtube.com/watch?v=${v}`
     const db = locked(data, [
@@ -2254,13 +2264,12 @@ e2e(
       // up, and done writing: a first link's video is out
       bot.link(8, 'short8')
       await bot.until(() => bot.calls.some((c) => c.chat === 8 && c.method === 'deleteMessage'))
-      db.run('BEGIN EXCLUSIVE')
+      for (const table of ['files', 'links']) away(db, table)
       bot.guest(1, 'short1')
       // its video is edited into the guest reply, or the reply says it failed
       await bot.until(() => bot.reply(1).includes('video') || bot.reply(1).includes(t('en', 'failed')))
     } finally {
       jobs = await bot.stop()
-      if (db.inTransaction) db.run('ROLLBACK')
       db.close()
       rmSync(data, { recursive: true, force: true })
     }
@@ -2275,6 +2284,125 @@ e2e(
     expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok', 'ok'])
   },
   30_000,
+)
+
+e2e(
+  "bot: as it starts next to a deploy's old container still writing in rollback mode, it switches the database to WAL, the old one follows and goes on writing, and from then on another process's lock fails none of its reads",
+  async () => {
+    // The old container is a connection of the test's in rollback mode that
+    // writes every 20 ms. Past its start it doesn't wait for a lock either,
+    // so a write that meets the bot's only counts as failed. short1 and its
+    // link are cached.
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const link = (v: string) => `https://www.youtube.com/watch?v=${v}`
+    const db = locked(data, [
+      [link('short1'), 'cached1', link('short1')],
+      ['Youtube:short1', 'cached1', link('short1')],
+    ])
+    linked(db, link('short1'), 'Youtube:short1')
+    db.run('CREATE TABLE old (at INTEGER)')
+    const old = new Database(join(data, 'bot.sqlite'))
+    old.run('PRAGMA busy_timeout = 0')
+    let wrote = 0
+    const writing = setInterval(() => {
+      try {
+        old.run('INSERT INTO old VALUES (?)', [Date.now()])
+        wrote++
+      } catch {}
+    }, 20)
+    const mode = (c: Database) => c.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
+    const bot = start({ DATA_DIR: data })
+    let jobs: string[] = []
+    try {
+      // up: a first link's video is out
+      bot.link(9, 'short9')
+      await bot.until(() => bot.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
+      // the old one's next write finds the file in WAL, and those after it
+      // go in
+      await bot.until(() => mode(old) === 'wal')
+      const then = wrote
+      await bot.until(() => wrote >= then + 5)
+      clearInterval(writing)
+      // the write lock (BEGIN EXCLUSIVE, which in rollback mode kept readers
+      // out too): short1's link goes out from the cache all the same
+      db.run('BEGIN EXCLUSIVE')
+      bot.link(1, 'short1')
+      await bot.until(() => bot.videos().length === 2 || bot.statuses(1).length > 0)
+      db.run('ROLLBACK')
+    } finally {
+      clearInterval(writing)
+      jobs = await bot.stop()
+      if (db.inTransaction) db.run('ROLLBACK')
+      old.close()
+      db.close()
+      rmSync(data, { recursive: true, force: true })
+    }
+    // short9 downloaded, short1 from the cache with no job and no status
+    // (chats and flags only: a failing toEqual on the calls would print an
+    // upload's every byte)
+    expect(bot.videos().map((v) => [v.chat, v.upload])).toEqual([
+      [9, true],
+      [1, false],
+    ])
+    expect(bot.statuses(1)).toEqual([])
+    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
+  },
+  30_000,
+)
+
+e2e(
+  "bot: when its switch to WAL meets another process's lock as it starts, it comes up all the same, in rollback mode, and switches once the lock is gone",
+  async () => {
+    // A database the bot has set up, every table there so that its start
+    // needs no lock, then put back in rollback mode, as a deploy's old
+    // container still in it would have it. The test holds the write lock as
+    // the bot starts again: the switch fails at once (logged), as any
+    // statement past the start does, and is tried again every 5 s.
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const first = start({ DATA_DIR: data })
+    try {
+      first.link(9, 'short9')
+      await first.until(() => first.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
+    } finally {
+      await first.stop()
+    }
+    const db = new Database(join(data, 'bot.sqlite'))
+    db.run('PRAGMA busy_timeout = 10000')
+    // the mode as the test's connection has it, which a read brings up to
+    // date
+    const mode = () => {
+      db.query('SELECT count(*) FROM files').get()
+      return db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
+    }
+    const modes: string[] = []
+    db.run('PRAGMA journal_mode = DELETE')
+    modes.push(mode())
+    db.run('BEGIN IMMEDIATE')
+    const bot = start({ DATA_DIR: data })
+    let jobs: string[] = []
+    let refused: string[] = []
+    try {
+      // it answers a link meanwhile, in rollback mode
+      bot.link(1, 'short1')
+      await bot.until(() => bot.calls.some((c) => c.chat === 1 && c.method === 'deleteMessage'))
+      refused = bot.stderr().filter((l) => l.startsWith('bot.sqlite journal: '))
+      modes.push(mode())
+      db.run('ROLLBACK')
+      // and switches at its next try
+      await bot.until(() => mode() === 'wal')
+      modes.push(mode())
+    } finally {
+      if (db.inTransaction) db.run('ROLLBACK')
+      jobs = await bot.stop()
+      db.close()
+      rmSync(data, { recursive: true, force: true })
+    }
+    // (each try while the lock was held: one at its start at least)
+    expect(new Set(refused)).toEqual(new Set(['bot.sqlite journal: database is locked']))
+    expect(modes).toEqual(['delete', 'delete', 'wal'])
+    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
+  },
+  60_000,
 )
 
 e2e(
@@ -4610,10 +4738,8 @@ e2e(
     // IMMEDIATE): the cap of the promo handed to b's link (decide(), before
     // handle()'s try: unhandled, the throw ended the bot), then the day's
     // seen and the arrival's use once that video is out (the chat heard it
-    // failed). Held for reads too (BEGIN EXCLUSIVE, as during another
-    // process's commit): c's /start, whose new-chat read and arrival failed
-    // (the arrival cost the help, the read the start event). The test serves
-    // the campaign at PROMO_URL; a, b and c are in its variant.
+    // failed), and c's /start, whose arrival failed (it cost the help). The
+    // test serves the campaign at PROMO_URL; a, b and c are in its variant.
     const campaign: Campaign = {
       id: 'xp1',
       bot: 'videodownloadbot',
@@ -4664,12 +4790,13 @@ e2e(
       // b comes from another bot's campaign
       bot.command(b, '/start bc1-b-voicy')
       await bot.until(() => bot.statuses(b).includes(help) && !!db.query('SELECT 1 FROM arrival WHERE user = ?').get(b))
-      // c comes from it too, the database locked for reads. The lock goes
+      // c comes from it too, the database locked for writes. The lock goes
       // once c's help is in: arrived() runs in the same synchronous handler
       // right after help(ctx) starts that request, so it has nearly always
-      // run by then (c's census write met the lock, so c's chat isn't new
-      // either way)
-      db.run('BEGIN EXCLUSIVE')
+      // run by then (c's census write met the lock, so its new-chat read,
+      // which in WAL goes through, finds no chat: c's chat isn't new either
+      // way)
+      db.run('BEGIN IMMEDIATE')
       bot.command(c, '/start bc1-b-voicy')
       await bot.until(() => bot.statuses(c).includes(help))
       db.run('ROLLBACK')
@@ -4701,7 +4828,7 @@ e2e(
     expect(bot.statuses(c)).toEqual([help])
     // the stats went all the same: seen for a and b, shown for a's promo
     // only, b's use, both /starts (and new for b's, whose chat was new; c's
-    // new-chat read failed)
+    // census write failed)
     expect(events.map((e) => `${e.c}:${e.v}:${e.k}`).sort()).toEqual([
       'bc1:b:new',
       'bc1:b:start',
