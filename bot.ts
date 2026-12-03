@@ -1433,27 +1433,35 @@ export const outcome = (e: unknown) =>
   e instanceof Fail ? `fail:${e.key ?? 'quiet'}` : e instanceof Timeout ? 'timeout' : 'error'
 
 // Puts bot.sqlite in WAL mode with synchronous NORMAL (#1331). In rollback
-// mode each commit synced the journal, its directory and the file, holding
-// readers out all along, and bun:sqlite runs it on the event loop: under the
-// server's IO load commits took about a second each, and the bot was held
-// still most of the time, once for over 30 s. In WAL a commit appends to
-// bot.sqlite-wal without a sync. The checkpoint that copies 1000 pages of it
-// back into the file syncs, run by the commit that crosses it (0.3-0.5 s).
-// A power cut can lose the last commits, never the file. A reader never
-// waits for a writer, so another process's lock fails only the bot's
-// writes. The mode stays in the file, and whatever opens it next follows
-// (a deploy's old container too); synchronous is this connection's, and
-// only for WAL, since in rollback mode NORMAL could cost the file in a power
-// cut. Returns whether it's in WAL; a lock it meets fails it, logged.
+// mode each commit synced the journal twice, its directory and the file,
+// holding readers out all along, and bun:sqlite runs it on the event loop:
+// under the server's IO load commits took about a second each, and the bot
+// was held still most of the time, once for over 30 s. In WAL a commit
+// appends to bot.sqlite-wal without a sync. Once the log has 1000 frames, the
+// commit that crosses that runs a checkpoint, which syncs the log, copies its
+// pages back into the file and syncs that (0.3-0.7 s), and the next commit,
+// which starts the log over, syncs its header (5-40 ms). A power cut can lose
+// the last commits, never the file. A reader never waits for a writer, so
+// another process's lock fails only the bot's writes. The mode stays in the
+// file, and whatever opens it next follows (a deploy's old container too);
+// synchronous is this connection's, and only for WAL, since in rollback mode
+// NORMAL could cost the file in a power cut. The switch waits for no lock,
+// whatever the connection's busy_timeout: in rollback mode it needs the one
+// that shuts out readers too, and a wait for another process to let go of
+// that holds the bot still. Returns the mode the file is in, or nothing when
+// the switch failed (another process's lock; logged).
 export function wal(db: Database) {
+  const { timeout } = db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()!
+  db.run('PRAGMA busy_timeout = 0')
   try {
     const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode = WAL').get()!.journal_mode
     if (mode === 'wal') db.run('PRAGMA synchronous = NORMAL')
     console.log(`bot.sqlite journal: ${mode}`)
-    return mode === 'wal'
+    return mode
   } catch (e) {
     console.error('bot.sqlite journal:', (e as Error).message)
-    return false
+  } finally {
+    db.run(`PRAGMA busy_timeout = ${timeout}`)
   }
 }
 
@@ -1471,10 +1479,11 @@ function main() {
   // The cache's statements, like sent's below: past the start, a write that
   // meets another process's lock on the file fails at once (a deploy's old
   // container writes files, sized and sent as its last jobs finish). A read
-  // meets no lock in WAL (wal()), but can still fail (a disk error). Either
-  // is logged and comes to undefined, which costs a request at most a
-  // download: a read that fails is a miss, and a write that fails once the
-  // file is out leaves the chat its file.
+  // meets one only until the file is in WAL (wal()), and then only while
+  // another process recovers the log after a crash; a disk error can fail
+  // one too. Either is logged and comes to undefined, which costs a request
+  // at most a download: a read that fails is a miss, and a write that fails
+  // once the file is out leaves the chat its file.
   const cache = <T>(what: string, statement: () => T) => {
     try {
       return statement()
@@ -1565,11 +1574,10 @@ function main() {
 
   const promo = promos(db)
   db.run('PRAGMA busy_timeout = 0')
-  // In WAL from here on (wal()). The switch needs the write lock, and like
-  // any statement past the start it doesn't wait for it: on the first deploy
-  // in WAL the old container, still in rollback mode, holds it for seconds at
-  // a time, and a wait would hold this one's start. Until it's in, it's
-  // tried again every 5 s.
+  // In WAL from here on (wal()). On the first deploy in WAL the old
+  // container, still in rollback mode, holds the file's locks for seconds at
+  // a time, and the switch, which waits for none, fails on them: until it's
+  // in, it's tried again every 5 s (the old one follows on its own).
   if (!wal(db)) {
     const again = setInterval(() => wal(db) && clearInterval(again), 5_000)
   }

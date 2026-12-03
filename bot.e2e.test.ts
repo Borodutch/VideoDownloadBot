@@ -1473,42 +1473,45 @@ e2e(
   30_000,
 )
 
-e2e(
-  "bot: a deploy's handover holding the database's write lock holds up its start rather than ending it",
-  async () => {
-    // the old container, still polling, has the write lock as the new one
-    // starts, on a database with the tables the bot had before sent (files,
-    // sized): creating sent waits for it
-    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
-    const db = new Database(join(data, 'bot.sqlite'))
-    // The COMMIT that lets the bot go needs the lock that shuts out readers
-    // (EXCLUSIVE), and with each try for the write lock the bot holds a
-    // reader's lock for a moment: the COMMIT waits that out rather than fail
-    // at once (bun:sqlite's busy_timeout is 0). They can't wait on each
-    // other: the bot lets go of it before each sleep, and the waiting COMMIT
-    // keeps it from taking it again.
-    db.run('PRAGMA busy_timeout = 10000')
-    db.run('CREATE TABLE files (key TEXT PRIMARY KEY, kind TEXT NOT NULL, file_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL)')
-    db.run('CREATE TABLE sized (file_id TEXT PRIMARY KEY)')
-    db.run('BEGIN IMMEDIATE')
-    const bot = start({ DATA_DIR: data })
-    let jobs: string[] = []
-    try {
-      // without the wait it would have stopped at once
-      await Bun.sleep(2000)
-      expect(bot.running()).toBe(true)
-      db.run('COMMIT')
-      bot.link(1, 'short1')
-      await bot.until(() => bot.videos().length === 1)
-    } finally {
-      db.close()
-      jobs = await bot.stop()
-      rmSync(data, { recursive: true, force: true })
-    }
-    expect(jobs.length).toBe(1)
-  },
-  30_000,
-)
+// the first deploy in WAL finds the file in rollback mode, every later one in WAL
+for (const mode of ['rollback', 'WAL'])
+  e2e(
+    `bot: a deploy's handover holding the database's write lock holds up its start rather than ending it, the file in ${mode} mode`,
+    async () => {
+      // the old container, still polling, has the write lock as the new one
+      // starts, on a database with the tables the bot had before sent (files,
+      // sized): creating sent waits for it
+      const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+      const db = new Database(join(data, 'bot.sqlite'))
+      if (mode === 'WAL') db.run('PRAGMA journal_mode = WAL')
+      // In rollback mode the COMMIT that lets the bot go needs the lock that
+      // shuts out readers (EXCLUSIVE), and with each try for the write lock
+      // the bot holds a reader's lock for a moment: the COMMIT waits that out
+      // rather than fail at once (bun:sqlite's busy_timeout is 0). They can't
+      // wait on each other: the bot lets go of it before each sleep, and the
+      // waiting COMMIT keeps it from taking it again.
+      db.run('PRAGMA busy_timeout = 10000')
+      db.run('CREATE TABLE files (key TEXT PRIMARY KEY, kind TEXT NOT NULL, file_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL)')
+      db.run('CREATE TABLE sized (file_id TEXT PRIMARY KEY)')
+      db.run('BEGIN IMMEDIATE')
+      const bot = start({ DATA_DIR: data })
+      let jobs: string[] = []
+      try {
+        // without the wait it would have stopped at once
+        await Bun.sleep(2000)
+        expect(bot.running()).toBe(true)
+        db.run('COMMIT')
+        bot.link(1, 'short1')
+        await bot.until(() => bot.videos().length === 1)
+      } finally {
+        db.close()
+        jobs = await bot.stop()
+        rmSync(data, { recursive: true, force: true })
+      }
+      expect(jobs.length).toBe(1)
+    },
+    30_000,
+  )
 
 e2e(
   "bot: once it's up, another process holding the database's write lock holds up none of its answers",
@@ -1570,6 +1573,124 @@ e2e(
     expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok', 'ok', 'ok'])
   },
   30_000,
+)
+
+e2e(
+  "bot: as it starts next to a deploy's old container still writing in rollback mode, it switches the database to WAL, the old one follows and goes on writing, and from then on another process's lock fails none of its reads",
+  async () => {
+    // The old container is a connection of the test's in rollback mode that
+    // writes every 20 ms. Past its start it doesn't wait for a lock either,
+    // so a write that meets the bot's only counts as failed. short1 and its
+    // link are cached.
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const link = (v: string) => `https://www.youtube.com/watch?v=${v}`
+    const db = locked(data, [
+      [link('short1'), 'cached1', link('short1')],
+      ['Youtube:short1', 'cached1', link('short1')],
+    ])
+    linked(db, link('short1'), 'Youtube:short1')
+    db.run('CREATE TABLE old (at INTEGER)')
+    const old = new Database(join(data, 'bot.sqlite'))
+    old.run('PRAGMA busy_timeout = 0')
+    let wrote = 0
+    const writing = setInterval(() => {
+      try {
+        old.run('INSERT INTO old VALUES (?)', [Date.now()])
+        wrote++
+      } catch {}
+    }, 20)
+    const mode = (c: Database) => c.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
+    const bot = start({ DATA_DIR: data })
+    let jobs: string[] = []
+    try {
+      // up: a first link's video is out
+      bot.link(9, 'short9')
+      await bot.until(() => bot.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
+      // the old one's next write finds the file in WAL, and those after it
+      // go in
+      await bot.until(() => mode(old) === 'wal')
+      const then = wrote
+      await bot.until(() => wrote >= then + 5)
+      clearInterval(writing)
+      // the write lock (BEGIN EXCLUSIVE, which in rollback mode kept readers
+      // out too): short1's link goes out from the cache all the same
+      db.run('BEGIN EXCLUSIVE')
+      bot.link(1, 'short1')
+      await bot.until(() => bot.videos().length === 2 || bot.statuses(1).length > 0)
+      db.run('ROLLBACK')
+    } finally {
+      clearInterval(writing)
+      jobs = await bot.stop()
+      if (db.inTransaction) db.run('ROLLBACK')
+      old.close()
+      db.close()
+      rmSync(data, { recursive: true, force: true })
+    }
+    // short9 downloaded, short1 from the cache with no job and no status
+    // (chats and flags only: a failing toEqual on the calls would print an
+    // upload's every byte)
+    expect(bot.videos().map((v) => [v.chat, v.upload])).toEqual([
+      [9, true],
+      [1, false],
+    ])
+    expect(bot.statuses(1)).toEqual([])
+    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
+  },
+  30_000,
+)
+
+e2e(
+  "bot: when its switch to WAL meets another process's lock as it starts, it comes up all the same, in rollback mode, and switches once the lock is gone",
+  async () => {
+    // A database the bot has set up, every table there so that its start
+    // needs no lock, then put back in rollback mode, as a deploy's old
+    // container still in it would have it. The test holds the write lock as
+    // the bot starts again: the switch fails at once (logged), as any
+    // statement past the start does, and is tried again every 5 s.
+    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
+    const first = start({ DATA_DIR: data })
+    try {
+      first.link(9, 'short9')
+      await first.until(() => first.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
+    } finally {
+      await first.stop()
+    }
+    const db = new Database(join(data, 'bot.sqlite'))
+    db.run('PRAGMA busy_timeout = 10000')
+    // the mode as the test's connection has it, which a read brings up to
+    // date
+    const mode = () => {
+      db.query('SELECT count(*) FROM files').get()
+      return db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
+    }
+    const modes: string[] = []
+    db.run('PRAGMA journal_mode = DELETE')
+    modes.push(mode())
+    db.run('BEGIN IMMEDIATE')
+    const bot = start({ DATA_DIR: data })
+    let jobs: string[] = []
+    let refused: string[] = []
+    try {
+      // it answers a link meanwhile, in rollback mode
+      bot.link(1, 'short1')
+      await bot.until(() => bot.calls.some((c) => c.chat === 1 && c.method === 'deleteMessage'))
+      refused = bot.stderr().filter((l) => l.startsWith('bot.sqlite journal: '))
+      db.run('ROLLBACK')
+      // and switches at its next try
+      await bot.until(() => mode() === 'wal')
+      modes.push(mode())
+    } finally {
+      if (db.inTransaction) db.run('ROLLBACK')
+      jobs = await bot.stop()
+      db.close()
+      rmSync(data, { recursive: true, force: true })
+    }
+    // (each try while the lock was held: one at its start at least)
+    expect(new Set(refused)).toEqual(new Set(['bot.sqlite journal: database is locked']))
+    expect(modes).toEqual(['delete', 'wal'])
+    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
+  },
+  60_000,
 )
 
 e2e(
@@ -2070,9 +2191,9 @@ function locked(data: string, seed: [key: string, file: string, url: string][] =
 
 // Renames one of bot.sqlite's tables away, and returns what brings it back:
 // meanwhile each of the bot's statements on it fails, a read too. In WAL
-// (wal()) another process's lock fails none of the bot's reads, though an
-// error still can (a disk error); this one fails them the same way in any
-// mode.
+// (wal()) another process's lock fails none of the bot's reads, though one
+// can still fail (before the switch, while another process recovers the
+// log, a disk error); this fault fails them the same way in either mode.
 function away(db: Database, table: string) {
   db.run(`ALTER TABLE ${table} RENAME TO ${table}_away`)
   return () => db.run(`ALTER TABLE ${table}_away RENAME TO ${table}`)
@@ -2284,125 +2405,6 @@ e2e(
     expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok', 'ok'])
   },
   30_000,
-)
-
-e2e(
-  "bot: as it starts next to a deploy's old container still writing in rollback mode, it switches the database to WAL, the old one follows and goes on writing, and from then on another process's lock fails none of its reads",
-  async () => {
-    // The old container is a connection of the test's in rollback mode that
-    // writes every 20 ms. Past its start it doesn't wait for a lock either,
-    // so a write that meets the bot's only counts as failed. short1 and its
-    // link are cached.
-    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
-    const link = (v: string) => `https://www.youtube.com/watch?v=${v}`
-    const db = locked(data, [
-      [link('short1'), 'cached1', link('short1')],
-      ['Youtube:short1', 'cached1', link('short1')],
-    ])
-    linked(db, link('short1'), 'Youtube:short1')
-    db.run('CREATE TABLE old (at INTEGER)')
-    const old = new Database(join(data, 'bot.sqlite'))
-    old.run('PRAGMA busy_timeout = 0')
-    let wrote = 0
-    const writing = setInterval(() => {
-      try {
-        old.run('INSERT INTO old VALUES (?)', [Date.now()])
-        wrote++
-      } catch {}
-    }, 20)
-    const mode = (c: Database) => c.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
-    const bot = start({ DATA_DIR: data })
-    let jobs: string[] = []
-    try {
-      // up: a first link's video is out
-      bot.link(9, 'short9')
-      await bot.until(() => bot.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
-      // the old one's next write finds the file in WAL, and those after it
-      // go in
-      await bot.until(() => mode(old) === 'wal')
-      const then = wrote
-      await bot.until(() => wrote >= then + 5)
-      clearInterval(writing)
-      // the write lock (BEGIN EXCLUSIVE, which in rollback mode kept readers
-      // out too): short1's link goes out from the cache all the same
-      db.run('BEGIN EXCLUSIVE')
-      bot.link(1, 'short1')
-      await bot.until(() => bot.videos().length === 2 || bot.statuses(1).length > 0)
-      db.run('ROLLBACK')
-    } finally {
-      clearInterval(writing)
-      jobs = await bot.stop()
-      if (db.inTransaction) db.run('ROLLBACK')
-      old.close()
-      db.close()
-      rmSync(data, { recursive: true, force: true })
-    }
-    // short9 downloaded, short1 from the cache with no job and no status
-    // (chats and flags only: a failing toEqual on the calls would print an
-    // upload's every byte)
-    expect(bot.videos().map((v) => [v.chat, v.upload])).toEqual([
-      [9, true],
-      [1, false],
-    ])
-    expect(bot.statuses(1)).toEqual([])
-    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
-  },
-  30_000,
-)
-
-e2e(
-  "bot: when its switch to WAL meets another process's lock as it starts, it comes up all the same, in rollback mode, and switches once the lock is gone",
-  async () => {
-    // A database the bot has set up, every table there so that its start
-    // needs no lock, then put back in rollback mode, as a deploy's old
-    // container still in it would have it. The test holds the write lock as
-    // the bot starts again: the switch fails at once (logged), as any
-    // statement past the start does, and is tried again every 5 s.
-    const data = mkdtempSync(join(tmpdir(), 'bot-e2e-data-'))
-    const first = start({ DATA_DIR: data })
-    try {
-      first.link(9, 'short9')
-      await first.until(() => first.calls.some((c) => c.chat === 9 && c.method === 'deleteMessage'))
-    } finally {
-      await first.stop()
-    }
-    const db = new Database(join(data, 'bot.sqlite'))
-    db.run('PRAGMA busy_timeout = 10000')
-    // the mode as the test's connection has it, which a read brings up to
-    // date
-    const mode = () => {
-      db.query('SELECT count(*) FROM files').get()
-      return db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()!.journal_mode
-    }
-    const modes: string[] = []
-    db.run('PRAGMA journal_mode = DELETE')
-    modes.push(mode())
-    db.run('BEGIN IMMEDIATE')
-    const bot = start({ DATA_DIR: data })
-    let jobs: string[] = []
-    let refused: string[] = []
-    try {
-      // it answers a link meanwhile, in rollback mode
-      bot.link(1, 'short1')
-      await bot.until(() => bot.calls.some((c) => c.chat === 1 && c.method === 'deleteMessage'))
-      refused = bot.stderr().filter((l) => l.startsWith('bot.sqlite journal: '))
-      modes.push(mode())
-      db.run('ROLLBACK')
-      // and switches at its next try
-      await bot.until(() => mode() === 'wal')
-      modes.push(mode())
-    } finally {
-      if (db.inTransaction) db.run('ROLLBACK')
-      jobs = await bot.stop()
-      db.close()
-      rmSync(data, { recursive: true, force: true })
-    }
-    // (each try while the lock was held: one at its start at least)
-    expect(new Set(refused)).toEqual(new Set(['bot.sqlite journal: database is locked']))
-    expect(modes).toEqual(['delete', 'delete', 'wal'])
-    expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
-  },
-  60_000,
 )
 
 e2e(
