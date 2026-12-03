@@ -56,12 +56,20 @@ const FFMPEG_PROTOCOLS = 'http,https,tls,tcp,httpproxy,crypto,data'
 // tcp and tls stay listed for http(s), but some demuxers (IMF, from an XML
 // response) open such URLs on their own, direct: only HLS and its segments
 const FFMPEG_FORMATS = 'hls,mpegts,mov,matroska,aac,mp3,flv,ac3,eac3,webvtt'
+// The formats of yt-dlp's default YouTube clients need the player's JS
+// challenges solved, which yt-dlp does on Deno (the Dockerfile ships it), its
+// default runtime (#1299). It calls the bot's Bun 1.4.x unsupported and Bun
+// itself deprecated, and the bot runs its newest nightly: one that drops Bun
+// would leave every YouTube link without a format. Deno runs yt-dlp's own
+// solver on the player yt-dlp fetched through --proxy, and gets no network
+// (no --allow-net, --no-remote, --no-npm).
+const JS_RUNTIME = ['--js-runtimes', 'deno']
 
 export const YTDLP = [
   '--no-playlist',
   '--playlist-items', '1',
   '--no-warnings',
-  '--js-runtimes', 'bun',
+  ...JS_RUNTIME,
   '-f', `bv*${PROTOCOLS}+ba${PROTOCOLS}/b${PROTOCOLS}`,
   '--downloader-args',
   `ffmpeg_i:-protocol_whitelist ${FFMPEG_PROTOCOLS} -format_whitelist ${FFMPEG_FORMATS}`,
@@ -71,6 +79,13 @@ export const YTDLP = [
   // An HLS or DASH download gets 4 of its fragments at once, in the one
   // yt-dlp run its slot has: the slow sites are slow per connection
   '--concurrent-fragments', '4',
+]
+
+// The keepalive's yt-dlp run (main()): Watch Later's first item, which only a
+// logged-in session gets
+export const KEEPALIVE = [
+  ...JS_RUNTIME, '--flat-playlist', '-I', '1', '-J',
+  'https://www.youtube.com/playlist?list=WL',
 ]
 
 // The most of a post's videos that go out, an album's worth (sendMediaGroup
@@ -2627,11 +2642,7 @@ function main() {
     if (!existsSync(JAR)) return
     const dir = await mkdtemp(join(TMP, 'keepalive-'))
     try {
-      await ytdlp([
-        ...(await jar(dir)),
-        '--js-runtimes', 'bun', '--flat-playlist', '-I', '1', '-J',
-        'https://www.youtube.com/playlist?list=WL',
-      ])
+      await ytdlp([...(await jar(dir)), ...KEEPALIVE])
       await saveJar(dir)
     } catch (e) {
       const why = `YouTube cookies look logged out, refresh COOKIES: ${(e as Error).message}`

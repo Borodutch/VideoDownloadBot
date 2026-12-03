@@ -21,6 +21,7 @@ import {
   floodWait,
   fresh,
   isLong,
+  KEEPALIVE,
   limit,
   links,
   notVideo,
@@ -53,6 +54,7 @@ import {
   updateOnce,
   urls,
   videos,
+  YTDLP,
 } from './bot'
 import { lang, t } from './i18n'
 
@@ -1944,6 +1946,13 @@ test('unsend: a delete outlasts a long flood wait and server errors, gives up on
   } finally {
     gone.stop()
     busy.stop()
+  }
+})
+
+test("YTDLP, KEEPALIVE: yt-dlp solves YouTube's JS challenges on Deno alone, not on the Bun it has deprecated (#1299)", () => {
+  for (const args of [YTDLP, KEEPALIVE]) {
+    expect(args.filter((a) => a === '--js-runtimes' || a === '--no-js-runtimes')).toEqual(['--js-runtimes'])
+    expect(args[args.indexOf('--js-runtimes') + 1]).toBe('deno')
   }
 })
 

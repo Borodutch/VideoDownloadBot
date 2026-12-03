@@ -30,6 +30,13 @@ HEALTHCHECK --start-period=30s CMD ["bun", "-e", "const r = await fetch('https:/
 
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates zlib1g libzstd1 && rm -rf /var/lib/apt/lists/*
+# yt-dlp solves YouTube's JS challenges on Deno, its default runtime, not on the bot's Bun, which it has deprecated
+# (bot.ts JS_RUNTIME, #1299). The plain version tag lets Renovate bump it (its versioning can't read bin-2.9.8).
+# yt-dlp fails a solve when Deno exits non-zero or writes anything to stderr, so a Deno that doesn't start, or warns
+# about a flag of those yt-dlp's deno.py runs it with (nightly 2026.12.02), fails the build rather than lose every
+# YouTube format.
+COPY --from=denoland/deno:2.9.8@sha256:a0d88a7fcbd44f062cba2748e19df67d30290ad12aa203c7c1e0b12462c483f0 /usr/bin/deno /usr/local/bin/deno
+RUN out=$(echo 'console.log(1)' | deno run --ext=js --no-code-cache --no-prompt --no-remote --no-lock --node-modules-dir=none --no-config --no-npm --cached-only - 2>&1) && [ "$out" = 1 ]
 # A pinned nightly, so this layer stays cached (an unpinned URL is downloaded again on every build). The bot
 # updates it to the latest nightly before it starts polling and then daily (a failed update is tried again within
 # the hour), so it still runs the newest nightly.
