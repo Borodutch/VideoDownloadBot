@@ -1436,23 +1436,23 @@ export const outcome = (e: unknown) =>
 // mode each commit synced the journal twice, its directory and the file,
 // holding readers out all along, and bun:sqlite runs it on the event loop:
 // under the server's IO load commits took up to 14 s each, holding the bot
-// still for 31% of a day (2026-12-03), up to 76% of 10 minutes and once for
-// 48 s on end. In WAL a commit appends to bot.sqlite-wal without a sync (the
-// first into a new log syncs it and its directory). Once the log has 1000
-// frames, the commit that crosses that runs a checkpoint, which syncs the
-// log, copies its pages back into the file and syncs that (0.3-0.7 s in a
-// benchmark), and the next commit, which starts the log over, syncs its
-// header (5-40 ms). A power cut can lose the last commits, never the file. A
-// reader never waits for a writer, so another process's lock fails only the
-// bot's writes (and a read while that process recovers the log after a
-// crash). The mode stays in the file, and whatever opens it next follows (a
-// deploy's old container too); synchronous is this connection's, and only
-// for WAL, since in rollback mode NORMAL could cost the file in a power cut.
-// The switch waits for no lock, whatever the connection's busy_timeout: in
-// rollback mode it needs the one that shuts out readers too, and a wait for
-// another process to let go of that holds the bot still. Returns the mode the
-// file is in, or nothing when the switch failed (another process's lock;
-// logged).
+// still for 31% of 19 hours (2026-12-03 09:50Z to 12-04 05:10Z), up to 76%
+// of 10 minutes and once for 48 s on end. In WAL a commit appends to
+// bot.sqlite-wal without a sync (the first into a new log syncs it). Once the
+// log has 1000 frames, the commit that crosses that runs a checkpoint, which
+// syncs the log, copies its pages back into the file and syncs that
+// (0.3-0.7 s in a benchmark), and the next commit, which starts the log over,
+// syncs its header (5-40 ms). A power cut can lose the last commits, never
+// the file. A reader never waits for a writer, so another process's lock
+// fails only the bot's writes (and a read while that process, the first to
+// open the log, recovers it). The mode stays in the file, and whatever opens
+// it next follows (a deploy's old container too); synchronous is this
+// connection's, and only for WAL, since in rollback mode NORMAL could cost
+// the file in a power cut. The switch waits for no lock, whatever the
+// connection's busy_timeout: in rollback mode it needs the one that shuts out
+// readers too, and a wait for another process to let go of that holds the bot
+// still. Returns the mode the file is in, or nothing when the switch failed
+// (another process's lock; logged).
 export function wal(db: Database) {
   const { timeout } = db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()!
   db.run('PRAGMA busy_timeout = 0')
@@ -1483,10 +1483,10 @@ function main() {
   // meets another process's lock on the file fails at once (a deploy's old
   // container writes files, sized and sent as its last jobs finish). A read
   // meets one only until the file is in WAL (wal()), and then only while
-  // another process recovers the log after a crash; a disk error can fail
-  // one too. Either is logged and comes to undefined, which costs a request
-  // at most a download: a read that fails is a miss, and a write that fails
-  // once the file is out leaves the chat its file.
+  // another process recovers the log (the first to open it does); a disk
+  // error can fail one too. Either is logged and comes to undefined, which
+  // costs a request at most a download: a read that fails is a miss, and a
+  // write that fails once the file is out leaves the chat its file.
   const cache = <T>(what: string, statement: () => T) => {
     try {
       return statement()
