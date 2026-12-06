@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import { Api, HttpError, InputFile, type Transformer } from 'grammy'
 import type { Message } from 'grammy/types'
 import { Database } from 'bun:sqlite'
-import { createReadStream, type ReadStream } from 'node:fs'
+import { createReadStream, mkdtempSync, type ReadStream, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { type AddressInfo, createServer, type Socket } from 'node:net'
 import type { Readable } from 'node:stream'
 import {
@@ -54,6 +56,7 @@ import {
   updateOnce,
   urls,
   videos,
+  wal,
   YTDLP,
 } from './bot'
 import { lang, t } from './i18n'
@@ -635,6 +638,67 @@ test('census: audience by chat type and recency, blocked private chats unreachab
   c.seen(2, 2, 'private')
   expect(c.stats().audience.private.unreachable).toBe(0)
 })
+
+test("wal: bot.sqlite goes into WAL with synchronous NORMAL, at once or not at all: while another connection's lock keeps it in rollback mode it stays as it was, synchronous and busy_timeout too", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wal-'))
+  const file = join(dir, 'bot.sqlite')
+  const db = new Database(file)
+  // a deploy's old container, in rollback mode
+  const old = new Database(file)
+  try {
+    db.run('CREATE TABLE t (x)')
+    // FULL, as on Linux in either mode (macOS's SQLite has WAL default to
+    // NORMAL): a WAL without NORMAL shows
+    db.run('PRAGMA synchronous = FULL')
+    // a wait for the lock would show (the bot's start waits up to 10 s)
+    db.run('PRAGMA busy_timeout = 10000')
+    const mode = () => [
+      db.query('PRAGMA journal_mode').get(),
+      db.query('PRAGMA synchronous').get(),
+      db.query('PRAGMA busy_timeout').get(),
+    ]
+    const before = [{ journal_mode: 'delete' }, { synchronous: 2 }, { timeout: 10000 }]
+    // its write lock, then its read lock: the switch fails at once on either,
+    // and NORMAL isn't set in rollback mode (a wait would show on the read
+    // lock: the commit that switches waits for readers, while SQLite fails
+    // the write lock at once anyway)
+    for (const lock of ['BEGIN IMMEDIATE', 'BEGIN']) {
+      old.run(lock)
+      old.query('SELECT count(*) FROM t').get()
+      const at = performance.now()
+      expect(wal(db)).toBeUndefined()
+      expect(performance.now() - at).toBeLessThan(2000)
+      expect(mode()).toEqual(before)
+      old.run('ROLLBACK')
+    }
+    expect(wal(db)).toBe('wal')
+    expect(mode()).toEqual([{ journal_mode: 'wal' }, { synchronous: 1 }, { timeout: 10000 }])
+    // the old one follows, its writes go in, and it reads the bot's
+    old.run('INSERT INTO t VALUES (1)')
+    db.run('INSERT INTO t VALUES (2)')
+    expect(old.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+    expect(old.query('SELECT x FROM t ORDER BY x').values()).toEqual([[1], [2]])
+    // and again, it's in already
+    expect(wal(db)).toBe('wal')
+    // a mode the switch answers with instead, without a throw, is the
+    // file's last word (not retried), and keeps its synchronous
+    const memory = new Database(':memory:')
+    memory.run('PRAGMA synchronous = FULL')
+    expect(wal(memory)).toBe('memory')
+    expect(memory.query('PRAGMA synchronous').get()).toEqual({ synchronous: 2 })
+    memory.close()
+    // and a failure that isn't another process's lock isn't retried either
+    const other = join(dir, 'other.sqlite')
+    new Database(other).close()
+    const readonly = new Database(other, { readonly: true })
+    expect(wal(readonly)).toBe('error')
+    readonly.close()
+  } finally {
+    old.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
 
 // Jobs that run until the test ends them: started = the order they got a turn
 function jobs() {
