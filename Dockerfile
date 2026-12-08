@@ -12,8 +12,9 @@ RUN go get golang.org/x/net@v0.63.0 golang.org/x/crypto@v0.59.0 \
   && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v1.1.3" -o /wireproxy ./cmd/wireproxy
 
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS warp
-# zlib1g, libzstd1: the base image's are older than Debian's fixes for CVE-2026-85091 and CVE-2026-124851
-RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade zlib1g libzstd1 && rm -rf /var/lib/apt/lists/*
+# Debian's updates newer than the base image (openssl, zlib1g, libzstd1, ...), not a list that needs a new package for
+# each DSA: a later one only needs a no-cache build (#1421). upgrade keeps back an update that needs a new package
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY --from=wireproxy /wireproxy /usr/local/bin/wireproxy
 CMD ["wireproxy", "-s", "-c", "/wireproxy.conf"]
 # Healthy while Cloudflare's trace, fetched through the proxy from an IPv6 literal (so wireproxy can't pick IPv4), says
@@ -29,7 +30,10 @@ CMD ["wireproxy", "-s", "-c", "/wireproxy.conf"]
 HEALTHCHECK --start-period=30s CMD ["bun", "-e", "const r = await fetch('https://[2606:4700:4700::1111]/cdn-cgi/trace', { proxy: 'http://127.0.0.1:25345', signal: AbortSignal.timeout(10000) }); const t = await r.text(); console.log(t); process.exit(/^warp=(on|plus)$/m.test(t) ? 0 : 1)"]
 
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates zlib1g libzstd1 && rm -rf /var/lib/apt/lists/*
+# Upgraded like the warp stage; ffmpeg installs at its newest, and a no-cache build refreshes both (#1421)
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 # yt-dlp solves YouTube's JS challenges on Deno, its default runtime, not on the bot's Bun, which it has deprecated
 # (bot.ts JS_RUNTIME, #1299). The plain version tag lets Renovate bump it (its versioning can't read bin-2.9.8).
 # yt-dlp fails a solve when Deno exits non-zero or writes anything to stderr, so a Deno that doesn't start, or warns
