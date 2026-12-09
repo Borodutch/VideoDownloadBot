@@ -368,6 +368,13 @@ export function links(msg: Message, me: Me) {
 // generic one takes any page, the others only refuse (Spotify, Netflix, …)
 const NOT_SITES = new Set(['generic', 'DRM', 'Piracy', 'Liability'])
 
+// Instagram's app copies a post's link as instagram.com/share/<id> (or
+// /share/reel/<id>, /share/p/<id>): a redirect to the post, which yt-dlp's
+// Instagram extractor leaves to the generic one. That one follows it to the
+// post and hands it to Instagram's (cached under the post's id), so the
+// link is Instagram's too.
+const IG_SHARE = /^https?:\/\/(www\.)?instagram\.com\/share\/[^/?#]/i
+
 // Each link's own-site yt-dlp extractors. Decided from the URLs alone,
 // nothing is fetched: --list-extractors prints each extractor with the URLs
 // it matches below it.
@@ -379,6 +386,7 @@ export async function claims(urls: string[]) {
   for (const line of out.split('\n'))
     if (!line.startsWith(' ')) ie = line.replace(/ \(CURRENTLY BROKEN\)$/, '')
     else if (!NOT_SITES.has(ie)) by.set(line.trim(), [...(by.get(line.trim()) ?? []), ie])
+  for (const u of urls) if (IG_SHARE.test(u) && !by.has(u)) by.set(u, ['Instagram'])
   return by
 }
 

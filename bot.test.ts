@@ -599,6 +599,14 @@ test.skipIf(!Bun.which('yt-dlp') && !process.env.CI)(
     expect(notVideo(crash, by.get(youtube))).toBe(false)
     const spotify = 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC'
     expect(await videos([tiktok, 'https://tugport.com/', spotify, youtube])).toEqual([tiktok, youtube])
+    // the Instagram app's share links redirect to the post (#1466)
+    const shares = [
+      'https://www.instagram.com/share/BAabc123',
+      'https://instagram.com/share/reel/BAx-1_y/?igsh=a',
+      'https://www.instagram.com/share/p/BAz9',
+    ]
+    expect(await group(`${shares[0]} tugport.com ${shares[1]} ${shares[2]}`)).toEqual(shares)
+    expect((await claims(shares)).get(shares[1])).toEqual(['Instagram'])
     expect(await group('@VidBot tugport.com')).toEqual(['https://tugport.com/'])
     expect(
       await requested(said(`tugport.com ${article}`), me, 'private'),
