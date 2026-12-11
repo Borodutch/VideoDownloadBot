@@ -4,7 +4,7 @@
 # wireproxy built from source: v1.1.3 is upstream's latest release, and its prebuilt binary carries Go 1.26.5 and
 # x/net and x/crypto versions with known CVEs (#913). The module and the bumped x/ versions (x/sys follows) are
 # pinned and checked against sum.golang.org.
-FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS wireproxy
+FROM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS wireproxy
 RUN go mod download github.com/windtf/wireproxy@v1.1.3 \
   && cp -r "$(go env GOMODCACHE)/github.com/windtf/wireproxy@v1.1.3" /src && chmod -R u+w /src
 WORKDIR /src
@@ -39,7 +39,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
 # yt-dlp fails a solve when Deno exits non-zero or writes anything to stderr, so a Deno that doesn't start, or warns
 # about a flag of those yt-dlp's deno.py runs it with (nightly 2026.12.02), fails the build rather than lose every
 # YouTube format.
-COPY --from=denoland/deno:2.9.8@sha256:a0d88a7fcbd44f062cba2748e19df67d30290ad12aa203c7c1e0b12462c483f0 /usr/bin/deno /usr/local/bin/deno
+COPY --from=denoland/deno:2.9.9@sha256:e67caa938875cd44bfa65eb1eca61b5a3f8468da63180d0bdbec293523af3458 /usr/bin/deno /usr/local/bin/deno
 RUN out=$(echo 'console.log(1)' | deno run --ext=js --no-code-cache --no-prompt --no-remote --no-lock --node-modules-dir=none --no-config --no-npm --cached-only - 2>&1) && [ "$out" = 1 ]
 # The newest nightly when the image is built, not a pinned one: the bot updates yt-dlp to the newest nightly before
 # it starts polling and then daily, but when that first update fails (GitHub's API limit, #416) it polls on the
