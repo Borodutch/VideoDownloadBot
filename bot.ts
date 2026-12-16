@@ -332,12 +332,13 @@ export function urls(msg: Message) {
 }
 
 // Called on by an @mention
-export const summoned = (msg: Message, username: string) =>
-  new RegExp(`@${username}\\b`, 'i').test(msg.text ?? msg.caption ?? '')
+// getMe's username is optional as of @grammyjs/types 5.2; a bot always has one
+export const summoned = (msg: Message, username: string | undefined) =>
+  !!username && new RegExp(`@${username}\\b`, 'i').test(msg.text ?? msg.caption ?? '')
 
 // The bot, as getMe has it, and whether a file (its file_unique_id) is the
 // bot's: one it has sent
-type Me = { id: number; username: string; mine: (file: string) => boolean }
+type Me = { id: number; username?: string; mine: (file: string) => boolean }
 
 // The bot's own message: a forward of one, one sent through it (inline), or
 // one with a file the bot has sent. A forward that hides the sender's name,
