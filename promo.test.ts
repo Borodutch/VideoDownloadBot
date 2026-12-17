@@ -253,3 +253,22 @@ test('promos: a campaigns.json decide() can\'t read means no promo, never a thro
     server.stop(true)
   }
 })
+
+test('decide: several running private campaigns split users, nobody is in two', () => {
+  const base = cfg()
+  const two: Config = { ...base, campaigns: [{ ...base.campaigns[0]!, id: 'xp2', target: 'https://t.me/randymbot' }, base.campaigns[0]!] }
+  const seen: Record<string, number> = { xp1: 0, xp2: 0 }
+  for (const u of users) {
+    const d = decide(two, 's', u, 'private', 'en', never)!
+    // the same person always lands in the same campaign
+    expect(decide(two, 's', u, 'private', 'en', never)!.campaign).toBe(d.campaign)
+    // and in the same one whatever order campaigns.json lists them in
+    expect(decide({ ...two, campaigns: [...two.campaigns].reverse() }, 's', u, 'private', 'en', never)!.campaign).toBe(d.campaign)
+    seen[d.campaign]!++
+  }
+  expect(seen.xp1! / users.length).toBeCloseTo(0.5, 1)
+  expect(seen.xp2! / users.length).toBeCloseTo(0.5, 1)
+  // a campaign that isn't running leaves everyone to the other
+  const stopped: Config = { ...two, campaigns: [{ ...two.campaigns[0]!, status: 'stopped' }, base.campaigns[0]!] }
+  expect(users.slice(0, 50).every((u) => decide(stopped, 's', u, 'private', 'en', never)!.campaign === 'xp1')).toBe(true)
+})
