@@ -292,6 +292,11 @@ function start(
     link(user: number, v: string) {
       updates.push({ update_id: updates.length + 1, message: message(user, v) } as { update_id: number })
     },
+    // the link to v posted by user 9 into group chat, the bot not mentioned
+    group(chat: number, v: string) {
+      const msg = { ...message(9, v), chat: { id: chat, type: 'supergroup', title: 'g' } }
+      updates.push({ update_id: updates.length + 1, message: msg } as { update_id: number })
+    },
     // the bot's own video of v forwarded by user 9 into chat (post)
     forward(chat: number, v: string) {
       post(chat, v, forwarded)
@@ -1901,6 +1906,41 @@ e2e(
       expect(deleted(chat)).toHaveLength(1)
     }
     expect(jobs.filter((l) => l.startsWith('job fail:quiet '))).toHaveLength(1)
+  },
+  30_000,
+)
+
+e2e(
+  "bot: a tweet whose -J failed in the extractor of the link it handed yt-dlp on to isn't a video in a group (#1666)",
+  async () => {
+    const bot = start()
+    const failed = (v: string) => bot.stderr().find((l) => l.startsWith('failed ') && l.includes(v))
+    const told = (chat: number) => bot.statuses(chat).includes(t('en', 'failed'))
+    let jobs: string[] = []
+    try {
+      // in groups: a text tweet whose first link, a Google Drive folder,
+      // crashes in Drive's extractor, one whose link is an offline Twitch
+      // channel, and a tweet that crashes in X's own (test/yt-dlp); and the
+      // first one in a private chat
+      const x = (v: string) => `https://x.com/a/status/1?v=${v}`
+      bot.group(-1, x('xpostdrive1'))
+      bot.group(-2, x('xposttwitch2'))
+      bot.group(-3, x('xpostbug3'))
+      bot.link(4, x('xpostdrive4'))
+      // and a link no X host has that fails in another extractor
+      bot.group(-5, 'xposttwitch5')
+      await bot.until(() => !!failed('xpostdrive1') && !!failed('xposttwitch2') && told(-3) && told(4) && told(-5))
+    } finally {
+      jobs = await bot.stop()
+    }
+    // the groups hear nothing about the links the tweets handed on, as about
+    // any page without a video; the tweet that failed, and whoever asked the
+    // bot itself, hear it failed, and so does a link that isn't X's
+    expect(told(-1)).toBe(false)
+    expect(told(-2)).toBe(false)
+    expect(failed('xpostdrive1')).toEndWith(" ERROR: expected string or bytes-like object, got 'bool'")
+    expect(jobs.filter((l) => l.startsWith('job fail:quiet '))).toHaveLength(3)
+    expect(jobs.filter((l) => l.startsWith('job fail:failed '))).toHaveLength(2)
   },
   30_000,
 )

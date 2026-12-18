@@ -29,6 +29,7 @@ import {
   notVideo,
   onDisk,
   outcome,
+  pastTweet,
   picked,
   picks,
   posted,
@@ -532,6 +533,51 @@ test("unasked: a guest message that doesn't mention the bot, not answered yet, h
   for (const [why, ies] of broken) expect(unasked(notVideo(why, ies) ? null : 'failed', why)).toBe('failed')
   expect(unasked('tooBig')).toBe('tooBig')
   expect(unasked(unready({ is_live: true }))).toBe('live')
+})
+
+test("pastTweet: a tweet's -J that failed in the extractor of the link the tweet handed yt-dlp on to isn't a video's failure", async () => {
+  // #1666: a text tweet's first link, a Google Drive folder, crashed in
+  // Drive's extractor, with no tag; the -v run names that extractor
+  const crash = "ERROR: expected string or bytes-like object, got 'bool'"
+  const drive = [
+    '[twitter] Extracting URL: https://x.com/a/status/1',
+    '[twitter] 1: Downloading GraphQL JSON',
+    '[GoogleDrive:Folder] Extracting URL: https://drive.google.com/drive/folders/f',
+    crash,
+  ].join('\n')
+  const runs: string[] = []
+  const verbose = (err: string) => async () => (runs.push(err), err)
+  expect(await pastTweet(crash, ['twitter'], verbose(drive))).toBe(true)
+  // and so did another extractor's own error, which needs no -v run
+  expect(await pastTweet('ERROR: [twitch:stream] someone: The channel is not currently live', ['twitter'], verbose(''))).toBe(true)
+  expect(runs).toEqual([drive])
+  // the tweet itself crashing, or X's own extractors failing, stays a failure
+  const tweetCrash = ['[twitter] Extracting URL: https://x.com/a/status/1', crash].join('\n')
+  expect(await pastTweet(crash, ['twitter'], verbose(tweetCrash))).toBe(false)
+  const broadcast = '[twitter:broadcast] Extracting URL: https://x.com/i/broadcasts/1'
+  expect(await pastTweet(crash, ['twitter'], verbose(`${tweetCrash}\n${broadcast}\n${crash}`))).toBe(false)
+  expect(await pastTweet('ERROR: [twitter] 1: Unable to download JSON metadata', ['twitter'], verbose(drive))).toBe(false)
+  expect(await pastTweet('ERROR: [twitter:broadcast] 1: This broadcast is no longer available', ['twitter:broadcast'], verbose(drive))).toBe(false)
+  // a disk error has no extractor's tag either, and needs no -v run
+  runs.length = 0
+  expect(await pastTweet('ERROR: [Errno 28] No space left on device', ['twitter'], verbose(drive))).toBe(false)
+  expect(runs).toEqual([])
+  // nor is another site's link a tweet, whatever the run went through
+  runs.length = 0
+  expect(await pastTweet(crash, ['youtube'], verbose(drive))).toBe(false)
+  expect(await pastTweet('ERROR: [GoogleDrive] 1: unable to extract', [], verbose(drive))).toBe(false)
+  expect(runs).toEqual([])
+  // a t.co link only forwards to another site: its failure is that site's
+  expect(await pastTweet('ERROR: [youtube] x: Video unavailable', ['twitter:shortener'], verbose(drive))).toBe(false)
+  expect(runs).toEqual([])
+  // it isn't a video, so a group hears nothing unless it asks the bot, while
+  // the crash alone is a failure every chat hears about
+  const key = async (why: string) => ((await pastTweet(why, ['twitter'], verbose(drive))) ? null : 'failed')
+  expect(answer(await key(crash), 'group', false, crash)).toBeNull()
+  expect(unasked(await key(crash), crash)).toBeNull()
+  expect(answer(await key(crash), 'private', false, crash)).toBe('failed')
+  expect(answer(await key(crash), 'group', true, crash)).toBe('failed')
+  expect(answer(notVideo(crash, ['twitter']) ? null : 'failed', 'group', false, crash)).toBe('failed')
 })
 
 test("deadline: without GUEST_GATES it's a timer, at once when the time is up already, and never fires once called off", async () => {

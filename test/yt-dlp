@@ -6,6 +6,7 @@
 // describe, one with "fail" is unavailable, one with "formatless" has no
 // format the -f takes (below), one with "crash" dies on its own
 // (no extractor's tag on its error), one with "tweet" is a tweet without a video,
+// one with "xpost" a tweet that hands yt-dlp on to its link (below),
 // one with "news" is a news article without media, which BBC's or CNN's
 // extractor tells as a playlist with no entries,
 // one with "reel" in it is an Instagram reel and one with "stream" in it a
@@ -122,7 +123,9 @@ if (args.includes('--list-extractors')) {
   const links = args.slice(args.indexOf('--') + 1)
   for (const link of links) if (link.includes('lhold')) await hold(new URL(link).searchParams.get('v')!, 'L')
   const list = (ie: string, claimed: string[]) => [ie, ...claimed.map((link) => `  ${link}`)]
-  console.log([...list('generic', links), ...list('youtube', links.filter(youtube))].join('\n'))
+  // an x.com one is a tweet's, X's extractor's
+  const tweet = (link: string) => new URL(link).hostname === 'x.com'
+  console.log([...list('generic', links), ...list('twitter', links.filter(tweet)), ...list('youtube', links.filter(youtube))].join('\n'))
   process.exit(0)
 }
 const info = args.indexOf('--load-info-json')
@@ -130,7 +133,7 @@ const loaded = info >= 0 ? JSON.parse(readFileSync(args[info + 1]!, 'utf8')) : u
 // a playlist's saved info has nothing to download but its page
 const saved = loaded?._type === 'playlist' ? undefined : loaded
 const url: string = loaded ? loaded.webpage_url : args.findLast((a) => a.startsWith('https://'))!
-if (args.includes('-J') && !youtube(url)) {
+if (args.includes('-J') && !youtube(url) && new URL(url).hostname !== 'x.com') {
   console.error(`ERROR: Unsupported URL: ${url}`)
   process.exit(1)
 }
@@ -179,6 +182,23 @@ if (args.includes('-J') && url.includes('offline')) {
 }
 if (args.includes('-J') && url.includes('tweet')) {
   console.error('ERROR: [twitter] 123: No video could be found in this tweet')
+  process.exit(1)
+}
+// one with "xpost" in it (an x.com link, ?v= its id) is a tweet without a
+// video of its own, which yt-dlp hands on to its first link: with "twitch" in it too an offline Twitch
+// channel, which says so, with "drive" in it a Google Drive folder, whose
+// extractor crashes (#1666), else the tweet's own extractor crashes; neither
+// crash has a tag, and a -v run names the extractors it went through
+if (args.includes('-J') && url.includes('xpost')) {
+  if (url.includes('twitch')) {
+    console.error('ERROR: [twitch:stream] someone: The channel is not currently live')
+    process.exit(1)
+  }
+  if (args.includes('-v')) {
+    console.error(`[twitter] Extracting URL: ${url}`)
+    if (url.includes('drive')) console.error('[GoogleDrive:Folder] Extracting URL: https://drive.google.com/drive/folders/f')
+  }
+  console.error("ERROR: expected string or bytes-like object, got 'bool'")
   process.exit(1)
 }
 if (args.includes('-J') && url.includes('news')) {

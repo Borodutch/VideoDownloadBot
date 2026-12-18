@@ -252,6 +252,29 @@ export function posted(out: string | undefined) {
 // A tweet with only text or pictures: shared everywhere, never worth an answer
 const TWEET_NO_VIDEO = /\[twitter\].*no video could be found/i
 
+// X's own extractors: a tweet's, and its broadcast's or space's (not
+// twitter:shortener's, a t.co link's, which only forwards to another site)
+const X = /^(twitter(?!:shortener)|periscope)/i
+// Hosts of links X's extractors may claim: only their links are worth
+// claims() for an error another site's extractor tagged (pastTweet())
+const X_HOST = /(^|\.)(x|twitter|periscope|pscp)\.(com|tv)$/i
+
+// Whether a failed -J of a link X's extractor claims (ies, as claims()) failed
+// past the tweet: yt-dlp hands a tweet without a video of its own on to its
+// card's or first link (a Google Drive folder, a Twitch channel), whose
+// extractor's error, or crash (Drive's "expected string or bytes-like object,
+// got 'bool'", #1666), says nothing about the tweet: that's not a video, as
+// notVideo()'s are. An error without an extractor's tag is judged by
+// verbose(): a -v run's stderr, which names each extractor the run went
+// through.
+export async function pastTweet(why: string, ies: string[], verbose: () => Promise<string>) {
+  if (!ies.some((ie) => X.test(ie))) return false
+  // (a tag with a space is no extractor's: "[Errno 28]" is the disk)
+  const tag = why.match(/^(?:ERROR: )?\[([^\]]+)\] /)?.[1]
+  if (tag) return !/\s/.test(tag) && !X.test(tag)
+  return /^\[(?!twitter|periscope)[^\]\s]+\] Extracting URL: /im.test(await verbose())
+}
+
 // What to tell the chat about a failed link, null = nothing. "Not a video"
 // only gets an answer from whoever asked the bot itself.
 export const answer = (key: Key | null, chat: string, called: boolean, why = '') =>
@@ -972,7 +995,8 @@ const slots = limit(MAX_DOWNLOADS, Math.max(1, MAX_DOWNLOADS - 1))
 const meta = limit(MAX_DOWNLOADS)
 // The links of a group or guest message that doesn't mention the bot are
 // checked one yt-dlp run per message (requested()), and a job whose -J fails
-// without an extractor's tag checks its link (claims()): a flood of them
+// without an extractor's tag, or with another site's on a link X's host may
+// have (pastTweet()), checks its link (claims()): a flood of them
 // queues instead of forking a process each. A guest message's wait here
 // counts against the time its answer may wait (GUEST_WAIT).
 const check = limit(2)
@@ -1791,11 +1815,34 @@ function main() {
         const why = String((e as Error).message)
         const soon = unstarted(why)
         if (soon) throw new Fail(soon, why)
-        // an untagged error needs the extractors that claim the link
-        const tagged = /^(ERROR: )?\[/.test(why)
-        const ies = tagged ? [] : ((await claims([url]).catch(() => undefined))?.get(url) ?? [])
+        // an untagged error needs the extractors that claim the link, and so
+        // does one from another extractor than X's: the link may be a tweet's
+        // (pastTweet())
+        const tag = why.match(/^(?:ERROR: )?\[([^\]]+)\]/)?.[1]
+        const ies =
+          tag && (X.test(tag) || notVideo(why) || !X_HOST.test(new URL(url).hostname))
+            ? []
+            : ((await claims([url]).catch(() => undefined))?.get(url) ?? [])
         said = sitesWord(why, ies)
-        throw new Fail(notVideo(why, ies) ? null : 'failed', why)
+        if (notVideo(why, ies)) throw new Fail(null, why)
+        // one -v run more for an untagged error yt-dlp itself exited with
+        // (not a time limit or the proxy: a second run would only wait as
+        // long), in a -J turn of its own; one that fails otherwise leaves the
+        // error as it was, a restart stops the job
+        const exited = e instanceof Exited
+        const verbose = async () => {
+          if (!exited) return ''
+          return meta
+            .run(() => ytdlp([...args, ...ITEMS, '-v', '-J', url], 5 * 60_000), dest.who)
+            .then(
+              (r) => r.err,
+              (e) => {
+                if (e instanceof Fail) throw e
+                return e instanceof Exited ? e.err : ''
+              },
+            )
+        }
+        throw new Fail((await pastTweet(why, ies, verbose)) ? null : 'failed', why)
       }
       const extracted = Date.now()
       const { json } = page
