@@ -4,7 +4,7 @@
 # wireproxy built from source: v1.1.3 is upstream's latest release, and its prebuilt binary carries Go 1.26.5 and
 # x/net and x/crypto versions with known CVEs (#913). The module and the bumped x/ versions (x/sys follows) are
 # pinned and checked against sum.golang.org.
-FROM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS wireproxy
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS wireproxy
 RUN go mod download github.com/windtf/wireproxy@v1.1.3 \
   && cp -r "$(go env GOMODCACHE)/github.com/windtf/wireproxy@v1.1.3" /src && chmod -R u+w /src
 WORKDIR /src
