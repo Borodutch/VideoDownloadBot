@@ -8,7 +8,7 @@ FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51
 RUN go mod download github.com/windtf/wireproxy@v1.1.3 \
   && cp -r "$(go env GOMODCACHE)/github.com/windtf/wireproxy@v1.1.3" /src && chmod -R u+w /src
 WORKDIR /src
-RUN go get golang.org/x/net@v0.63.0 golang.org/x/crypto@v0.59.0 \
+RUN go get golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 \
   && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v1.1.3" -o /wireproxy ./cmd/wireproxy
 
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS warp
