@@ -40,7 +40,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
 # yt-dlp fails a solve when Deno exits non-zero or writes anything to stderr, so a Deno that doesn't start, or warns
 # about a flag of those yt-dlp's deno.py runs it with (nightly 2026.12.02), fails the build rather than lose every
 # YouTube format.
-COPY --from=denoland/deno:2.9.9@sha256:e67caa938875cd44bfa65eb1eca61b5a3f8468da63180d0bdbec293523af3458 /usr/bin/deno /usr/local/bin/deno
+COPY --from=denoland/deno:2.9.10@sha256:1a0ab94dea00a082299e85063c19ffb821ab797f3c5f7539212a866bb1ebe34c /usr/bin/deno /usr/local/bin/deno
 RUN out=$(echo 'console.log(1)' | deno run --ext=js --no-code-cache --no-prompt --no-remote --no-lock --node-modules-dir=none --no-config --no-npm --cached-only - 2>&1) && [ "$out" = 1 ]
 # The newest nightly when the image is built, not a pinned one: the bot updates yt-dlp to the newest nightly before
 # it starts polling and then daily, but when that first update fails (GitHub's API limit, #416) it polls on the
