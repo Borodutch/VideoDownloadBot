@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'bun:test'
-import { arm, bucket, type Config, decide, promos } from './promo'
+import { arm, bucket, type Config, decide, MORE, promos } from './promo'
 
 const cfg = (over: Partial<Config['campaigns'][0]> = {}, enabled = true): Config => ({
   base: 'https://lumen.borodutch.com/go',
@@ -271,4 +271,48 @@ test('decide: several running private campaigns split users, nobody is in two', 
   // a campaign that isn't running leaves everyone to the other
   const stopped: Config = { ...two, campaigns: [{ ...two.campaigns[0]!, status: 'stopped' }, base.campaigns[0]!] }
   expect(users.slice(0, 50).every((u) => decide(stopped, 's', u, 'private', 'en', never)!.campaign === 'xp1')).toBe(true)
+})
+
+test('more: /more reports seen and shown without a cap, links through /go once it knows the campaign, and is never a reply promo', async () => {
+  const got: any[] = []
+  let config = cfg()
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      if (new URL(req.url).pathname === '/go/campaigns.json') return Response.json(config)
+      got.push(...(await req.json()).events)
+      return Response.json({})
+    },
+  })
+  const site = 'https://getplaintext.org/?utm_source=videodownloadbot&utm_medium=telegram&utm_campaign=more1-a&utm_content=a'
+  try {
+    const p = promos(new Database(':memory:'), { PROMO_TOKEN: 'tok', PROMO_URL: `http://127.0.0.1:${server.port}/go/campaigns.json` })
+    await p.refresh()
+    expect(p.more(42).url).toBe(site)
+    // the campaign is live, and running as a reply promo would be
+    const variants = [{ id: 'a', share: 0.9, format: 'button' as const }]
+    config = cfg({ id: MORE, target: 'https://getplaintext.org/', variants })
+    await p.refresh()
+    const unit = createHash('sha256').update(`tok:${MORE}:42`).digest('hex').slice(0, 16)
+    for (let i = 0; i < 2; i++) {
+      const { url, decision } = p.more(42)
+      expect(url).toBe(`https://lumen.borodutch.com/go/more1/a?u=${unit}`)
+      p.record(decision)
+    }
+    for (const u of users.slice(0, 50)) {
+      expect(p.decide(u, 'private', 'en')).toBeNull()
+      p.blocked(u)
+    }
+    await p.flush()
+    expect(got.map((e) => `${e.c}:${e.v}:${e.k}:${e.u}`)).toEqual(['seen', 'shown', 'shown'].map((k) => `more1:a:${k}:${unit}`))
+    // a campaigns.json it can't read, no token or promos off: it still answers
+    config = { ...cfg(), campaigns: {} } as any
+    await p.refresh()
+    expect(p.more(42).url).toBe(site)
+    for (const env of [{}, { PROMO: 'off', PROMO_TOKEN: 'tok' }] as Record<string, string>[])
+      expect(promos(new Database(':memory:'), env).more(42)).toEqual({ url: site, decision: null })
+  } finally {
+    server.stop(true)
+  }
 })

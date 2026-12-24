@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { proxyFreeEnv } from './egress'
 import { t } from './i18n'
+import { more } from './more'
 import { arm, type Campaign } from './promo'
 
 // The real bot, polling a fake Bot API, with test/yt-dlp standing in for
@@ -20,6 +21,8 @@ import { arm, type Campaign } from './promo'
 // answer it gives at once instead (a Response), via = a command that runs
 // bot.ts in this process's stead (test/parent.ts).
 type Call = {
+  // a message's inline buttons
+  buttons?: { text: string; url: string }[]
   method: string
   chat: number
   text?: string
@@ -125,6 +128,7 @@ function start(
         by: [body.video, body.audio, body.animation].find((x) => typeof x === 'string' && !x.startsWith('attach://')),
         caption: body.caption ?? (typeof body.media === 'object' ? body.media?.caption : undefined),
         edited: method === 'editMessageMedia' ? (typeof body.media === 'string' ? JSON.parse(body.media) : body.media)?.media : undefined,
+        buttons: body.reply_markup?.inline_keyboard?.flat(),
         title: body.title,
         performer: body.performer,
         duration: body.duration === undefined ? undefined : Number(body.duration),
@@ -390,8 +394,8 @@ function start(
             .map((c) => (c.method === 'editMessageMedia' ? 'video' : c.text!))
         : []
     },
-    // a command ("/start <payload>") from user in a private chat
-    command(user: number, text: string) {
+    // a command ("/start <payload>") from user in a private chat, or in group
+    command(user: number, text: string, language_code = 'en', group?: number) {
       updates.push({
         update_id: updates.length + 1,
         message: {
@@ -399,8 +403,8 @@ function start(
           date: 0,
           text,
           entities: [{ type: 'bot_command', offset: 0, length: text.split(' ')[0]!.length }],
-          chat: { id: user, type: 'private', first_name: 'u' },
-          from: { id: user, is_bot: false, first_name: 'u', language_code: 'en' },
+          chat: group ? { id: group, type: 'supergroup', title: 'g' } : { id: user, type: 'private', first_name: 'u' },
+          from: { id: user, is_bot: false, first_name: 'u', language_code },
         },
       } as { update_id: number })
     },
@@ -4821,7 +4825,7 @@ e2e(
       PROMO_TOKEN: 'tok',
       PROMO_URL: `http://127.0.0.1:${lumen.port}/go/campaigns.json`,
     })
-    const help = t('en', 'help')
+    const help = `${t('en', 'help')}\n\n${t('en', 'more')}`
     let jobs: string[] = []
     let up = false
     try {
@@ -4881,6 +4885,42 @@ e2e(
       'xp1:a:shown',
     ])
     expect(jobs.map((l) => l.split(' ', 2)[1])).toEqual(['ok'])
+  },
+  30_000,
+)
+
+e2e(
+  'bot: /more answers in a private chat, in its language, with its buttons, and reports it as shown; a group gets nothing',
+  async () => {
+    const events: { c: string; v: string; k: string }[] = []
+    // campaigns.json without the campaign: Plaintext's link goes to the site
+    const lumen = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname === '/go/events') events.push(...(await req.json()).events)
+        return Response.json({ base: 'https://lumen.example/go', bots: {}, campaigns: [] })
+      },
+    })
+    const bot = start({ PROMO_TOKEN: 'tok', PROMO_URL: `http://127.0.0.1:${lumen.port}/go/campaigns.json` })
+    try {
+      bot.command(1, '/more', 'ru')
+      // the group's, then its /help, which is handled after it and gets an answer
+      bot.command(2, '/more', 'en', -1001)
+      bot.command(2, '/more https://example.com/short1', 'en', -1001)
+      bot.command(2, '/help', 'en', -1001)
+      await bot.until(() => bot.statuses(1).length > 0 && bot.statuses(-1001).length > 0)
+    } finally {
+      // the drain sends the events
+      await bot.stop()
+      lumen.stop(true)
+    }
+    const answer = more('ru', 'https://getplaintext.org/?utm_source=videodownloadbot&utm_medium=telegram&utm_campaign=more1-a&utm_content=a')
+    expect(bot.statuses(1)).toEqual([answer.text])
+    expect(bot.calls.find((c) => c.chat === 1)!.buttons as unknown).toEqual(answer.keyboard.inline_keyboard.flat())
+    expect(events.map((e) => `${e.c}:${e.v}:${e.k}`)).toEqual(['more1:a:seen', 'more1:a:shown'])
+    // and /help doesn't offer it there
+    expect(bot.statuses(-1001)).toEqual([t('en', 'help')])
   },
   30_000,
 )

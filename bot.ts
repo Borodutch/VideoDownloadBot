@@ -8,6 +8,7 @@ import { Readable } from 'node:stream'
 import { egressProxy, proxyFreeEnv } from './egress'
 import { DRAIN, pollWithHandover } from './handover'
 import { type Key, t } from './i18n'
+import { more } from './more'
 import { type Promo, promos } from './promo'
 import { scratch } from './scratch'
 
@@ -1649,7 +1650,15 @@ function main() {
   // The help text goes out detached too: in a flood wait a reply can take
   // minutes, and updates are handled one at a time
   const help = (ctx: Context) =>
-    void track(ctx.reply(t(ctx.from?.language_code, 'help')).catch(console.error))
+    void track(
+      ctx
+        .reply(
+          t(ctx.from?.language_code, 'help') +
+            // /more answers in private chats only
+            (ctx.chat?.type === 'private' ? `\n\n${t(ctx.from?.language_code, 'more')}` : ''),
+        )
+        .catch(console.error),
+    )
 
   const send = sender(bot.api, keep)
   const album = albumSender(bot.api, send, keep)
@@ -2724,6 +2733,19 @@ function main() {
     // a /start from another bot's campaign link (promo.ts); the census above has just added a new chat
     if (ctx.chat.type === 'private' && ctx.from && ctx.match)
       promo.arrived(ctx.from.id, ctx.match, () => Date.now() / 1000 - (created.get(ctx.chat.id)?.created ?? 0) < 600)
+  })
+  // The maker's other products, only for whoever asks in a private chat: a
+  // group gets no answer. Detached, as the help
+  bot.command('more', (ctx) => {
+    if (ctx.chat.type !== 'private' || !ctx.from) return
+    const { url, decision } = promo.more(ctx.from.id)
+    const { text, keyboard } = more(ctx.from.language_code, url)
+    void track(
+      ctx
+        .reply(text, { reply_markup: keyboard })
+        .then(() => promo.record(decision))
+        .catch(console.error),
+    )
   })
   bot.on('message', (ctx) => {
     const me = { ...ctx.me, mine }

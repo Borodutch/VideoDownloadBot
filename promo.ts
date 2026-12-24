@@ -58,6 +58,10 @@ type Event = { c: string; v: string; k: 'seen' | 'shown' | 'start' | 'new' | 'us
 export const ARRIVAL = /^([a-z0-9]{1,16})-([a-z0-9]{1,8})-([a-z0-9]{1,12})$/
 const WEEK = 7 * 86400_000
 
+// /more's campaign (more.ts): the person asked for it, so it's no reply promo,
+// whatever campaigns.json says of it. It has the one variant, a, and no holdout.
+export const MORE = 'more1'
+
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 
 // Where a user falls in [0, 1) for a campaign: the same every time
@@ -98,6 +102,7 @@ export function link(cfg: Config, c: Campaign, v: Variant, unit: string) {
 // every variant needs a valid link
 const usable = (cfg: Config, c: Campaign) =>
   c.bot === BOT &&
+  c.id !== MORE &&
   c.status === 'running' &&
   c.variants.reduce((s, v) => s + v.share, 0) < 1 &&
   c.variants.every((v) => v.share > 0 && link(cfg, c, v, '0') !== undefined)
@@ -239,6 +244,19 @@ export function promos(db: Database, env = process.env) {
       if (d.promo) queue.push({ ...base, k: 'shown' })
       if (queue.length >= 500) void flush()
     },
+    // For /more's answer: Plaintext's link, and what to record() once it went
+    // out (nothing when events are off). The link goes through /go, which
+    // counts the tap, once campaigns.json has the campaign (/go doesn't know it
+    // before that), else straight to the site with the tags /go would add.
+    more(user: number): { url: string; decision: Decision | null } {
+      const fresh = Date.now() - fetched < STALE ? cfg : undefined
+      const unit = sha(`${salt}:${MORE}:${user}`).slice(0, 16)
+      const live = safely('config', () => fresh?.campaigns.some((c) => c.id === MORE && c.variants.some((v) => v.id === 'a')), false)
+      const url = live
+        ? `${fresh!.base}/${MORE}/a?u=${unit}`
+        : `https://getplaintext.org/?utm_source=${BOT}&utm_medium=telegram&utm_campaign=${MORE}-a&utm_content=a`
+      return { url, decision: off || !salt ? null : { campaign: MORE, arm: 'a', unit, promo: { text: '', url, format: 'button' } } }
+    },
     // A private chat blocked the bot (my_chat_member → kicked): one blocked
     // event per campaign this bot runs, in the user's arm (holdout too), so
     // harm is treatment against holdout
@@ -246,7 +264,7 @@ export function promos(db: Database, env = process.env) {
       const fresh = Date.now() - fetched < STALE ? cfg : undefined
       if (!fresh || !salt) return
       const t = Math.floor(Date.now() / 1000)
-      for (const c of fresh.campaigns.filter((c) => c.bot === BOT && c.status !== 'stopped'))
+      for (const c of fresh.campaigns.filter((c) => c.bot === BOT && c.id !== MORE && c.status !== 'stopped'))
         queue.push({ c: c.id, v: arm(c, user)?.id ?? 'holdout', k: 'blocked', u: sha(`${salt}:${c.id}:${user}`).slice(0, 16), t })
     },
     // Another bot's campaign brought this user (/start <payload>): start each
