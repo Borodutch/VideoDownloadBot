@@ -58,10 +58,6 @@ const BOTS: Record<string, Texts> = {
     en: ['📋 From the makers of this bot: Temply keeps message templates you can paste into any chat', '📋 Temply: message templates'],
     ru: ['📋 От создателей этого бота: Temply хранит шаблоны сообщений, которые можно вставить в любой чат', '📋 Temply: шаблоны сообщений'],
   },
-  check_my_text_bot: {
-    en: ['✍️ From the makers of this bot: Check my text checks spelling in your Telegram channel posts', '✍️ Check my text: channel spellcheck'],
-    ru: ['✍️ От создателей этого бота: Check my text проверяет орфографию в постах вашего Telegram-канала', '✍️ Check my text: орфография канала'],
-  },
 }
 
 // The answer to /more: a line and a button each, Plaintext (at url, promo.ts's

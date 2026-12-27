@@ -23,7 +23,7 @@ test('/more: Plaintext first, then the bots as deep links, a line and a button e
     for (const line of lines) expect(line.includes(maker) || line.includes('From the makers of this bot')).toBe(true)
     expect(all.map((b) => b.url)).toEqual([
       URL_,
-      ...['voicybot', 'randymbot', 'jev_antispam_bot', 'banofbot', 'todorant_bot', 'temply_bot', 'check_my_text_bot'].map(
+      ...['voicybot', 'randymbot', 'jev_antispam_bot', 'banofbot', 'todorant_bot', 'temply_bot'].map(
         (bot) => `https://t.me/${bot}?start=more1-a-vdb`,
       ),
     ])
